@@ -190,6 +190,52 @@ def test_rebuild_with_table_and_top_right_page_number(tmp_path):
     assert d.restore(content.body_text)[0] == "\n".join(real)
 
 
+NAMES = [("甲野太郎", "人名"), ("乙山花子", "人名"), ("丙川次郎", "人名"), ("丁田三郎", "人名")]
+
+
+@pytest.mark.parametrize("real", [
+    ["# 当事者", "甲野太郎", "乙山花子", "丙川次郎", "丁田三郎"],                      # 名前だけの段落が続く
+    ["| 相続人 | 続柄 |", "|===|===|", "| 甲野太郎 | 乙山花子 |", "| 丙川次郎 | 丁田三郎 |"],     # 名前だけのセル
+    ["| 相続人 |", "|===|", "| 甲野太郎 |", "| 乙山花子 |", "| 丙川次郎 |", "| 丁田三郎 |"],
+    ["[TOC]", "# 甲野太郎", "# 乙山花子", "丙川次郎", "丁田三郎"],                      # 目次と、名前だけの見出し
+])
+def test_rebuild_names_only_paragraphs_and_cells(tmp_path, real):
+    """名前だけの段落・セルが続いても、PDF の段落・セルの印（MCID）で境目を分け、すべて求まる（2026-11-30 班長指示。
+    印を付ける前は、どこで切れるかが定まらず、4つとも求まらなかった）。"""
+    original, pdf, content = save_pair(tmp_path, real, words=NAMES)
+    d, r = rebuild_dictionary(content, pdf)
+    assert r.found == {e.token: e.word for e in original.entries.values()} and r.exact
+    assert d.restore(content.body_text)[0] == "\n".join(real)
+
+
+def test_rebuild_pdf_without_unit_marks(tmp_path, monkeypatch):
+    """段落・セルの印のない PDF（Ver421 までの版で保存したもの）も、これまでどおり突き合わせる。"""
+    from va_document import pdfwriter
+    monkeypatch.setattr(pdfwriter, "_begin_unit", lambda c, key: None)
+    monkeypatch.setattr(pdfwriter, "_end_unit", lambda c: None)
+    real = (DATA / "裁判所" / "見本.md").read_text(encoding="utf-8").splitlines()
+    original, pdf, content = save_pair(tmp_path, real)
+    from va_document.pdftext import pdf_chars
+    from va_document.recover import has_units
+    assert not has_units(pdf_chars(pdf, units=True))
+    d, r = rebuild_dictionary(content, pdf)
+    assert r.exact and d.restore(content.body_text)[0] == "\n".join(real)
+
+
+def test_unit_marks_do_not_change_text(tmp_path, monkeypatch):
+    """段落・セルの印を付けても、PDF の字の並びと位置は変わらない。"""
+    from va_document import pdfwriter
+    from va_document.pdftext import pdf_chars
+    real = (DATA / "裁判所" / "見本.md").read_text(encoding="utf-8").splitlines() + [
+        "| 項目 | 金額 |", "|===|---:|", "| 甲野太郎 | 1,000 |"]
+    _, marked, _ = save_pair(tmp_path, real)
+    (tmp_path / "印あり.pdf").write_bytes(marked.read_bytes())
+    monkeypatch.setattr(pdfwriter, "_begin_unit", lambda c, key: None)
+    monkeypatch.setattr(pdfwriter, "_end_unit", lambda c: None)
+    _, plain, _ = save_pair(tmp_path, real)
+    assert pdf_chars(tmp_path / "印あり.pdf") == pdf_chars(plain)
+
+
 def test_rebuild_after_ai_changed_text(tmp_path):
     """版ずれ（AI の回答で上書きした後、PDF を保存していない）：変わっていない部分から求め、残りは尋ねる。"""
     real = (DATA / "裁判所" / "見本.md").read_text(encoding="utf-8").splitlines()

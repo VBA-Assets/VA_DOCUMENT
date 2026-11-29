@@ -1,9 +1,25 @@
 """エディターの検索と置換（Ctrl+F・Ctrl+H）。"""
 import tkinter as tk
+import unicodedata
 from tkinter import ttk
 
 from . import theme
 from .undo import undoable
+
+# 検索する文字列の前後から、いつも除く字（半角空白・ノーブレークスペース・タブ・改行）。全角空白は後ろだけ除く
+_EDGE = "  \t\r\n"
+
+
+def search_word(text):
+    """検索する文字列を整える（2026-11-30 班長決定。VA Table の検索の直しを受けた）。
+
+    PDF やチャットの画面から写した名前を貼ると、後ろに区切りの空白・改行が付いたり、目に見えない字（ゼロ幅スペース・
+    BOM・方向の印など。Unicode の書式文字 Cf）が混じったりして、仮名化した語でも見つからなかった。そこで、目に見えない字を
+    除き、前後の半角空白・タブ・改行を除き、後ろの全角空白を除く。前の全角空白は残す（「　原告」で字下げの段落を探す・
+    置き換えるため）。除くと何も残らないとき（全角空白だけを探すなど）は、除かずに探す。置換後の文字列は整えない。"""
+    word = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    word = word.strip(_EDGE).rstrip(_EDGE + "　")
+    return word or text
 
 
 class FindDialog(tk.Toplevel):
@@ -91,8 +107,8 @@ class FindDialog(tk.Toplevel):
 
     def _pattern(self):
         """検索する文字列。仮名化した語（実名）で検索したときは、エディターの記号を探す（エディターは常に仮名。
-        2026-10-24）。"""
-        return self.main.session.dictionary.pseudonymize(self.find_var.get())
+        2026-10-24）。貼り付けた字の前後の空白・改行と、目に見えない字は除く（search_word）。"""
+        return self.main.session.dictionary.pseudonymize(search_word(self.find_var.get()))
 
     def _matches(self):
         """見つかった箇所 [(始め, 終わり)] を、文書の初めから順に返す。"""
@@ -103,7 +119,8 @@ class FindDialog(tk.Toplevel):
         start = "1.0"
         while True:
             count = tk.IntVar()
-            pos = self.text.search(pattern, start, stopindex="end", nocase=self._nocase(), count=count)
+            # elide：［マークダウン］を外して隠した記号の中も探す（Tk の検索は、隠した字を飛ばす。marks_view）
+            pos = self.text.search(pattern, start, stopindex="end", nocase=self._nocase(), elide=True, count=count)
             if not pos or count.get() == 0:
                 break
             end = f"{pos}+{count.get()}c"
@@ -128,15 +145,16 @@ class FindDialog(tk.Toplevel):
         if not pattern:
             return False
         count = tk.IntVar()
+        # elide：［マークダウン］を外して隠した記号の中も探す（Tk の検索は、隠した字を飛ばす。marks_view）
+        opts = {"nocase": self._nocase(), "elide": True, "count": count}
         if forward:
             start = self.text.index("sel.last") if self.text.tag_ranges("sel") else self.text.index("insert")
-            pos = self.text.search(pattern, start, stopindex="end", nocase=self._nocase(), count=count) or \
-                self.text.search(pattern, "1.0", stopindex="end", nocase=self._nocase(), count=count)
+            pos = self.text.search(pattern, start, stopindex="end", **opts) or \
+                self.text.search(pattern, "1.0", stopindex="end", **opts)
         else:
             start = self.text.index("sel.first") if self.text.tag_ranges("sel") else self.text.index("insert")
-            pos = self.text.search(pattern, start, stopindex="1.0", backwards=True, nocase=self._nocase(),
-                                   count=count) or \
-                self.text.search(pattern, "end", stopindex="1.0", backwards=True, nocase=self._nocase(), count=count)
+            pos = self.text.search(pattern, start, stopindex="1.0", backwards=True, **opts) or \
+                self.text.search(pattern, "end", stopindex="1.0", backwards=True, **opts)
         if not pos:
             self.message.configure(text="見つかりません。")
             return False

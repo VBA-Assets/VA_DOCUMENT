@@ -50,6 +50,7 @@ class AppConfig:
     # 「仮名化する語」の一覧と「AI 連携」の組を出すか（2026-11-24 班長決定。仮名化する語がある文書では、これに関わらず出す）
     ai_visible: bool = True
     nav_visible: bool = False
+    show_marks: bool = False        # エディターの記号を出すか（［マークダウン］。外すと記号を隠して書式を当てる。2026-11-30 班長指示）
     nav_width: int = 0
     # オプションのナビゲーションの書体（"" は画面の書体）・字の大きさ・行の間隔（ポイント）。2026-11-24 班長指示
     nav_font_family: str = ""
@@ -86,6 +87,8 @@ class AppConfig:
             self.preview_visible = True
         if not isinstance(self.nav_visible, bool):
             self.nav_visible = False
+        if not isinstance(self.show_marks, bool):
+            self.show_marks = False
         if not isinstance(self.nav_width, int) or isinstance(self.nav_width, bool) or self.nav_width < 0:
             self.nav_width = 0
         if not self.vamd_folder:

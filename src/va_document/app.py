@@ -423,7 +423,14 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         self.nav_check = tk.Checkbutton(g.body, text="ナビゲーション", variable=self.nav_var,
                                         command=self.on_toggle_navigation)
         g.stack(self.nav_check)
-        g.small("蛍光ペン", self.on_highlight)
+        # ［マークダウン］：チェックを外すと、エディターの記号を隠して書式を当てて出す（Word の［編集記号の表示］と同じ考え方。
+        # VA Table の［記号］と同じ。2026-11-30 班長指示。marks_view.py）。この PC の設定に覚える。［蛍光ペン］の上に置き、
+        # □をアイコンの真下にそろえる（VA Table と同じ）
+        self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
+        self.marks_check = tk.Checkbutton(g.body, text="マークダウン", variable=self.marks_var, command=self.on_toggle_marks,
+                                          padx=round(7 * self.icons.scale) if self.icons else 1)
+        g.stack(self.marks_check)
+        self.highlight_button = g.small("蛍光ペン", self.on_highlight)     # 押してから範囲を選ぶ（highlight_pen.py）
         # 仮名化・コピー・貼り付けは一連の操作なので、1つの組にする（2026-10-23 班長指示）。［選択範囲を仮名化］は
         # 大きいボタン、［コピー］［貼り付け］はその右に積む小さいボタンにする（2026-10-24・25 班長指示）
         g = self.ai_ribbon.group("AI 連携")
@@ -486,6 +493,8 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         self.text = tk.Text(editor, wrap="char", undo=True, font=theme.editor_font(self), padx=6, pady=6,
                             **theme.editor_spacing(self))
         self._init_current_line()       # 現在行の強調表示（2026-11-27 班長指示）
+        self._init_pen()                # 蛍光ペンの状態（押してから範囲を選ぶ。2026-11-30 班長指示）
+        self._init_marks_view()         # ［マークダウン］：記号を隠して書式を当てる（2026-11-30 班長指示）
         ys = ttk.Scrollbar(editor, orient="vertical", command=self.text.yview)
         self.text.configure(yscrollcommand=lambda first, last: (ys.set(first, last), self._schedule_current_line()))
         ys.pack(side="right", fill="y")
@@ -648,6 +657,7 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
     def _load_text(self, text):
         """入力欄の中身を入れ替える（実名の文章を渡す。エディターには、仮名化した語を記号に置き換えて入れる）。"""
         self._loading = True
+        self.set_pen(False)             # 蛍光ペンの状態は、文書を入れ替えたらやめる
         self.text.delete("1.0", "end")
         self.text.insert("1.0", self.session.dictionary.pseudonymize(text))
         self.text.edit_reset()
@@ -686,6 +696,7 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         self._tokenize_editor()
         self._highlight()
         self._render_preview()
+        self._apply_marks_view()        # 組んだ結果の左の位置・番号を使う（marks_view.py）
         self._refresh_navigation()
 
     def _fit_ime(self):

@@ -471,6 +471,41 @@ def test_check_outside_while_tk_internal_part_holds_input(window, tmp_path, monk
     window.withdraw()
 
 
+def test_find_pasted_words(window):
+    """貼り付けた字（後ろの改行・空白、間のゼロ幅スペースなど）でも、仮名化した語が見つかる。前の全角空白は残す
+    （字下げの段落を探す・置き換えるため）。全角空白だけでも探せる（2026-11-30 班長決定）。［マークダウン］を外して隠した
+    記号の中の字も探す。"""
+    from va_document.find_dialog import search_word
+    assert search_word("甲野太郎\n") == "甲野太郎" and search_word(" 甲野太郎\t\r\n") == "甲野太郎"
+    assert search_word("甲野​太郎﻿") == "甲野太郎" and search_word("甲野太郎　") == "甲野太郎"
+    assert search_word(" 甲野太郎 ") == "甲野太郎"
+    assert search_word("　原告") == "　原告" and search_word("　") == "　" and search_word("\n") == "\n"
+    assert search_word("甲野 太郎") == "甲野 太郎"          # 間の空白は残す
+    for marks in (True, False):
+        window.marks_var.set(marks)
+        window.on_toggle_marks()
+        window._load_text("　原告は争う。\n原告と甲野太郎。\n## 見出し\n")
+        window.text.mark_set("insert", "3.end")
+        window.refresh()
+        window.on_find(True)
+        d = window._find_dialog
+        d.withdraw()
+        for pasted in ("甲野太郎\n", "甲野​太郎", " 甲野太郎 ", "## "):
+            d.find_var.set(pasted)
+            assert d.message.cget("text") == "1 件見つかりました。", (marks, repr(pasted))
+        d.find_var.set("　原告")                 # 字下げの段落だけ（［マークダウン］を外すと、字下げの全角空白は隠れている）
+        assert d.message.cget("text") == "1 件見つかりました。", marks
+        assert d.find(True)
+        d.replace_var.set("原告")
+        d.replace_all()
+        assert window.raw_text().startswith("原告は争う。\n原告と"), marks
+        d.find_var.set("")
+        d.replace_var.set("")
+        d.close()
+    window.marks_var.set(True)
+    window.on_toggle_marks()
+
+
 def test_find_and_replace(window):
     """検索と置換（Ctrl+F・Ctrl+H）。すべて置換は Ctrl+Z 1回で戻る。"""
     # ［検索］では置換の欄とボタンを出さず、［置換］では出す。開いたまま切り替わる（2026-10-25 班長指摘）
@@ -1712,6 +1747,161 @@ def test_highlight_button_and_tags(window):
     assert window.bind("<Control-Alt-Key-h>")
 
 
+def test_highlight_pen_state(window):
+    """［蛍光ペン］を、字を選ばずに押すと蛍光ペンの状態になり、マウスで選び終えるたびに付ける（Word と同じ。
+    2026-11-30 班長指示）。もう一度押す・Esc・字を打つと、やめる。"""
+    window._load_text("# 認否\n主張は争う。\n乙の主張も争う。\n")
+    window.text.tag_remove("sel", "1.0", "end")
+    window.on_highlight()
+    assert window.pen_on and window.highlight_button.instate(["pressed"])
+    assert str(window.text.cget("cursor")) == "pencil"
+    # マウスで選び終えたとき（ButtonRelease-1）：選んだ字に付け、選んだ印は消す
+    window.text.tag_add("sel", "2.0", "2.2")
+    window._on_pen_release(None)
+    assert window.text.get("2.0", "2.end") == "==主張==は争う。" and not window.text.tag_ranges("sel")
+    window.text.tag_add("sel", "3.0", "3.1")
+    window._on_pen_release(None)
+    assert window.text.get("3.0", "3.end") == "==乙==の主張も争う。" and window.pen_on    # 続けて付けられる
+    # 付いている字を選ぶと、外す
+    window.text.tag_add("sel", "2.2", "2.4")
+    window._on_pen_release(None)
+    assert window.text.get("2.0", "2.end") == "主張は争う。"
+    # 選ばずに離したときは、何もしない
+    before = window.raw_text()
+    window._on_pen_release(None)
+    assert window.raw_text() == before
+    # もう一度押すと、やめる
+    window.on_highlight()
+    assert not window.pen_on and not window.highlight_button.instate(["pressed"])
+    assert str(window.text.cget("cursor")) == "xterm"
+    # 蛍光ペンの状態でなければ、選び終えても付けない
+    window.text.tag_add("sel", "2.0", "2.2")
+    window._on_pen_release(None)
+    assert window.text.get("2.0", "2.end") == "主張は争う。"
+    window.text.tag_remove("sel", "1.0", "end")
+    # Esc でやめる。字を打つと、やめる（打った字は入る）。Ctrl を押したキーでは、やめない
+    key = type("E", (), {})
+    for keysym, char, state, stays in (("h", "\x08", 0x4 | 0x20000, True), ("Escape", "\x1b", 0, False),
+                                       ("a", "a", 0, False), ("BackSpace", "\x08", 0, False)):
+        window.set_pen(True)
+        e = key()
+        e.keysym, e.char, e.state = keysym, char, state
+        window._on_pen_key(e)
+        assert window.pen_on == stays, keysym
+    # 文書を入れ替えると、やめる
+    window.set_pen(True)
+    window._load_text("新しい文書。\n")
+    assert not window.pen_on
+
+
+MARKS_TEXT = ":=: 準備書面\n# 請求の原因\n## 当事者\n原告は、**乙山花子**である。\n- 目的物\n:-: 中央\n->2 字下げ\n| a | b |\n<<<\n"
+
+
+def _hidden_text(window, line):
+    """エディターの line 行目のうち、隠している字。"""
+    r = window.text.tag_ranges("view_hidden")
+    return "".join(window.text.get(a, b) for a, b in zip(r[0::2], r[1::2]) if str(a).startswith(f"{line}."))
+
+
+def test_marks_view(window):
+    """［マークダウン］を外すと、エディターの記号を隠し、書式を当て、番号を左に重ねる。字そのものは変えない。カーソルの行は
+    記号を出す（2026-11-30 班長指示。VA Table の［記号］と同じ考え方）。"""
+    window.deiconify()
+    window.geometry("1400x800")
+    window.marks_var.set(False)
+    window.on_toggle_marks()
+    window._load_text(MARKS_TEXT)
+    window.text.mark_set("insert", "4.0")
+    window.update()
+    window._show_current_line(force=True)
+    window.update()
+    assert window.raw_text() == MARKS_TEXT.rstrip("\n") or window.raw_text() == MARKS_TEXT
+    assert _hidden_text(window, 1) == ":=: " and "view_center" in window.text.tag_names("1.5")
+    assert _hidden_text(window, 2) == "# " and _hidden_text(window, 3) == "## "
+    assert _hidden_text(window, 4) == ""                     # カーソルの行は記号を出す
+    assert _hidden_text(window, 5) == "- " and _hidden_text(window, 7) == "->2 "
+    assert "view_center" in window.text.tag_names("6.5")
+    assert _hidden_text(window, 8) == "" and _hidden_text(window, 9) == ""      # 表・改ページの行は隠さない
+    # 見出し・箇条書きの番号を、左に重ねる（組んだときと同じ番号）
+    numbers = [lab.cget("text") for lab in window._number_labels if lab.va_place]
+    assert numbers == ["第１", "１", "・"]
+    # カーソルを動かすと、新しい行の記号を出し、前の行を隠す
+    window.text.mark_set("insert", "2.0")
+    window._show_current_line()
+    window.update()
+    assert _hidden_text(window, 2) == "" and _hidden_text(window, 4) == "****"
+    assert [lab.cget("text") for lab in window._number_labels if lab.va_place] == ["１", "・"]
+    # 番号を押すと、その段落の本文の頭にカーソルが動く
+    label = next(lab for lab in window._number_labels if lab.va_place and lab.cget("text") == "１")
+    window._on_number_click(label)
+    assert window.text.index("insert") == "3.3"
+    # ［マークダウン］に入れると、すべて出す（設定に覚える）
+    window.marks_var.set(True)
+    window.on_toggle_marks()
+    window.update()
+    assert not window.text.tag_ranges("view_hidden") and window.cfg.show_marks
+    assert not [lab for lab in window._number_labels if lab.va_place]
+    assert app.config.load(app.config.config_path()).show_marks
+    window.withdraw()
+
+
+def test_marks_view_hides_highlight_marks(window):
+    """［マークダウン］を外したとき、蛍光ペンの == は、表のセル・ヘッダーの行でも隠す（表の | と [HEADER] は出したまま）。
+    蛍光ペンの状態では、付けた直後のカーソルの行の == も隠す。隠した記号の際まで選んでも、記号は重ならない
+    （2026-11-30 班長指摘「蛍光ペンのマークダウンが、記号のチェックを外しても表示されている」）。"""
+    window.deiconify()
+    window.marks_var.set(False)
+    window.on_toggle_marks()
+    text = "# 見出し\n本文。\n==行頭==の字。\n| 列 | 列 |\n|===|===|\n| ==セル== | b |\n[HEADER] ==ヘッダー==\n最後の行。"
+    window._load_text(text)
+    window.text.mark_set("insert", "8.0")
+    window.update()
+    window._show_current_line(force=True)
+    assert _hidden_text(window, 6) == "====" and _hidden_text(window, 7) == "===="
+    assert _hidden_text(window, 5) == ""
+    # 蛍光ペンの状態で付けた直後も、カーソルの行の == を隠す。やめると出す
+    window.text.tag_remove("sel", "1.0", "end")
+    window.on_highlight()
+    window.text.tag_add("sel", "8.0", "8.2")
+    window._on_pen_release(None)
+    window.refresh()
+    window._show_current_line()
+    assert window.text.get("8.0", "8.end") == "==最後==の行。" and _hidden_text(window, 8) == "===="
+    window.on_highlight()                   # やめる
+    window._show_current_line()
+    assert not window.pen_on and _hidden_text(window, 8) == ""
+    # 隠した == の際（行の頭）から選んで付けても、記号は重ならない
+    window.text.mark_set("insert", "1.0")
+    window._show_current_line()
+    window.text.tag_add("sel", "2.0", "3.2")
+    window.on_highlight()
+    assert window.text.get("2.0", "3.end") == "==本文。==\n==行頭==の字。"
+    # 選んだ範囲の終わりが行の頭にあっても、止まらずに付ける（範囲の端を整える所で回り続けていた。2026-11-30）
+    window.text.tag_remove("sel", "1.0", "end")
+    window.text.tag_add("sel", "2.0", "3.0")
+    window.on_highlight()
+    assert window.text.get("2.0", "2.end") == "本文。"
+    window.marks_var.set(True)
+    window.on_toggle_marks()
+    window.withdraw()
+
+
+def test_marks_view_follows_edits(window):
+    """記号を隠したまま、ほかの行で字を打ち、行を足しても、見せ方は組み直したときに合う（字は変えない）。"""
+    window.marks_var.set(False)
+    window.on_toggle_marks()
+    window._load_text("# 見出し\n本文。\n")
+    window.text.mark_set("insert", "2.end")
+    window.text.insert("insert", "\n## 次の見出し")
+    window.refresh()
+    window.text.mark_set("insert", "1.0")
+    window._show_current_line()
+    assert _hidden_text(window, 3) == "## "
+    assert window.raw_text().startswith("# 見出し\n本文。\n## 次の見出し")
+    window.marks_var.set(True)
+    window.on_toggle_marks()
+
+
 def test_dots_button_with_bold(window):
     """［傍点］で選んだ字を *…* で囲み、もう一度で外す。太字と重ねると ***…***、外すときは * の数で見分ける。
     エディターでは下線で示す（2026-10-24 班長指示）。"""
@@ -1993,7 +2183,7 @@ def test_options_change_folder_and_editor(window, tmp_path, monkeypatch):
     assert window.on_close_document()
     assert window.session.vamd_path.parent == shared
     window.cfg.editor_font_size, window.cfg.editor_line_spacing_pt, window.cfg.editor_font_family = 11, 6, ""
-    window.cfg.nav_font_size, window.cfg.nav_line_spacing_pt, window.cfg.nav_font_family = 9, 3, ""
+    window.cfg.nav_font_size, window.cfg.nav_line_spacing_pt, window.cfg.nav_font_family = app.theme.NAV_FONT_SIZE, 3, ""
     window._apply_editor_prefs()
 
 
@@ -2020,10 +2210,13 @@ def test_close_is_disabled_while_blank(window, monkeypatch):
     window.on_text_modified()
     assert f.entrycget("閉じる", "state") == "normal" and str(window.close_button.cget("state")) == "normal"
     assert str(window.print_button.cget("state")) == ("normal" if printing_ok else "disabled")
+    # キーを送るには、画面を出しておく（隠したままだと、この試験だけを走らせたときにキーが届かない。2026-11-30）
+    window.deiconify()
     window.text.focus_force()
     window.update()
     window.text.event_generate("<Control-Key-w>")           # エディターの中で押しても、字を消さずに閉じる
     window.update()
+    window.withdraw()
     assert window.raw_text() == "" and window.is_blank()
     assert f.entrycget("閉じる", "state") == "disabled"
 
@@ -2067,7 +2260,7 @@ def test_config_rejects_out_of_range_options():
     cfg = app.config.AppConfig(editor_font_size=99, editor_line_spacing_pt=-3, editor_font_family=5)
     assert (cfg.editor_font_size, cfg.editor_line_spacing_pt, cfg.editor_font_family) == (11, 6, "")
     cfg = app.config.AppConfig(nav_font_size=True, nav_line_spacing_pt=16, nav_font_family=None)
-    assert (cfg.nav_font_size, cfg.nav_line_spacing_pt, cfg.nav_font_family) == (9, 3, "")
+    assert (cfg.nav_font_size, cfg.nav_line_spacing_pt, cfg.nav_font_family) == (11, 3, "")
     assert app.config.AppConfig(nav_line_spacing_pt=0).nav_line_spacing_pt == 0      # ナビゲーションは 0 まで狭められる
 
 
@@ -2083,7 +2276,7 @@ def test_options_dialog_has_navigation_fonts(window, monkeypatch):
     try:
         frames = [str(f.cget("text")) for f in _widgets(dlg, tk.ttk.Labelframe)]
         assert frames.index("エディター") + 1 == frames.index("ナビゲーション・仮名リスト")
-        assert (dlg.nav_family.get(), dlg.nav_size.get(), dlg.nav_spacing.get()) == ("（既定）", "9", "3")
+        assert (dlg.nav_family.get(), dlg.nav_size.get(), dlg.nav_spacing.get()) == ("（既定）", "11", "3")
         dlg.nav_spacing.set("16")
         dlg.accept()
         assert dlg.result is None and "ナビゲーション・仮名リストの" in errors[-1]
@@ -3208,11 +3401,12 @@ def test_navigation_toggle_and_tree(window):
     window._load_text(NAV_TEXT)
     window.update()
     assert not window.nav_shown() and window.nav_check.master is _group(window, "表示").body
-    # 左の列に上から［AI 連携］［プレビュー］［ナビゲーション］、右の列に［蛍光ペン］（2026-11-24 班長指示）
+    # 左の列に上から［AI 連携］［プレビュー］［ナビゲーション］（2026-11-24 班長指示）、右の列に［マークダウン］［蛍光ペン］
+    # （VA Table と同じく、［蛍光ペン］を組の一番下に。2026-11-30）
     marker = next(b for b in _all_buttons(window) if str(b.cget("text")) == "蛍光ペン")
     place = lambda w: (int(w.grid_info()["column"]), int(w.grid_info()["row"]))
     assert [place(c) for c in (window.ai_check, window.preview_check, window.nav_check)] == [(0, 0), (0, 1), (0, 2)]
-    assert place(marker) == (1, 0)
+    assert place(window.marks_check) == (1, 0) and place(marker) == (1, 1)
     editor = window._work_pane.winfo_width()
     _show_navigation(window, True)
     try:

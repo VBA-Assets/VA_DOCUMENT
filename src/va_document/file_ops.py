@@ -234,7 +234,7 @@ class FileMixin:
             return True
         # 最初に残っている所を選んで見せる（エディターは仮名なので、残った語はエディターにもそのままある）
         word = next(iter(found))
-        first = self.text.search(word, "1.0", stopindex="end")
+        first = self.text.search(word, "1.0", stopindex="end", elide=True)     # 隠した記号の中も探す（marks_view）
         if first:
             self.text.tag_remove("sel", "1.0", "end")
             self.text.tag_add("sel", first, f"{first}+{len(word)}c")

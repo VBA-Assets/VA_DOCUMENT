@@ -50,6 +50,7 @@ class CurrentLineMixin:
         self._current_line_job = None
         self._update_nav_current()         # ナビゲーションも、カーソルのある見出しを選ぶ（navigation.py）
         line = int(self.text.index("insert").split(".")[0])
+        self._sync_marks_view()             # ［マークダウン］：カーソルの行だけ記号を出し、番号を置き直す（marks_view.py）
         ranges = self.text.tag_ranges(CURRENT_LINE_TAG)
         whole = (len(ranges) == 2 and self.text.index(ranges[0]) == f"{line}.0"
                  and self.text.index(ranges[1]) == self.text.index(f"{line}.0 +1line"))

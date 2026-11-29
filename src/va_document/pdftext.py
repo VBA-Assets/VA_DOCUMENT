@@ -25,13 +25,17 @@ def _open(path):
     return pdfplumber.open(io.BytesIO(Path(path).read_bytes()))
 
 
-def pdf_chars(path):
-    """ページごとの [(字, 字の左端, 基準線)] のリスト。位置はポイントで、基準線は用紙の上端から。PDF に描いた順。"""
+def pdf_chars(path, units=False):
+    """ページごとの [(字, 字の左端, 基準線)] のリスト。位置はポイントで、基準線は用紙の上端から。PDF に描いた順。
+    units が真なら、字の段落・セルの印の番号（MCID。pdfwriter が付ける。印のない字は None）を足した4つ組にする。"""
     out = []
     with _open(path) as pdf:
         for page in pdf.pages:
             h = page.height
-            out.append([(c["text"], c["matrix"][4], h - c["matrix"][5]) for c in page.chars])
+            if units:
+                out.append([(c["text"], c["matrix"][4], h - c["matrix"][5], c.get("mcid")) for c in page.chars])
+            else:
+                out.append([(c["text"], c["matrix"][4], h - c["matrix"][5]) for c in page.chars])
     return out
 
 

@@ -13,6 +13,9 @@
   仕上げを PyMuPDF（AGPL-3.0）から替えた（VA Document を MIT License にするため）。替える前に、65 の見本で、PDF の画素・
   字の並びと位置・識別子・文書情報が替える前と同じこと、画像が JPEG はバイトのまま、PNG は画素のまま戻ること、替える前の
   版で保存した PDF からも画像と識別子が読めることを確かめた（試作\\pdf_finish_pypdf.py）。
+・本文の字は、段落ごと（表は、セルごと）に、PDF の中で番号の印（MCID。字は入れない）を付ける。構文ファイルとの突き合わせ
+  （recover.py）で、段落・セルの境目を確実に分けるためである（名前だけの段落・セルが続くと、どこで切れるかが字の並びからは
+  定まらなかった。2026-11-30 班長指示。VA Table と同じ考え方）。ヘッダー・フッター・ページ番号・行番号には付けない。
 """
 import io
 import os
@@ -144,6 +147,18 @@ def _draw_glyph(c, x, y, g):
         c.drawString(x, y, g.ch)
 
 
+def _begin_unit(c, key):
+    """段落・セル（key）の字の印（MCID）を始める。同じ段落は、ページをまたいでも同じ番号にする。"""
+    numbers = c.vamd_units
+    if key not in numbers:
+        numbers[key] = len(numbers)
+    c._code.append(f"/Span <</MCID {numbers[key]}>> BDC")
+
+
+def _end_unit(c):
+    c._code.append("EMC")
+
+
 def page_number_text(style, page, pages):
     """ページ番号の文字列（VA公用文 basSetup.ConfigHeaderFooter と同じ形）。"""
     if style == PAGE_NUMBER_TOP_RIGHT:
@@ -194,6 +209,7 @@ def pdf_bytes(ts, lines, doc_id=None, version=None, page_number=PAGE_NUMBER_BOTT
     # 描くときに使う書体の名前（本文、太字）。描く関数は、ここから読む
     c.vamd_fonts = (register_font(*mincho), register_font(*gothic) if _has_bold(ts, lines) else None)
     c.vamd_size, c.vamd_gothic = ts.font_size, ts.dt.gothic      # 字の大きさ（ポイント）と、本文がゴシックか
+    c.vamd_units = {}                   # 段落・セル → 字の印の番号（_begin_unit）
     text_center = ts.margin_left + ts.text_w / 2
     for pg in range(1, pages + 1):
         _set_body_font(c)
@@ -215,8 +231,13 @@ def pdf_bytes(ts, lines, doc_id=None, version=None, page_number=PAGE_NUMBER_BOTT
                                 PSEUDONYM_COLOR, fs)
                 _draw_highlight(c, [(ts.margin_left + g.x, y, ts.glyph_w(g), g.highlight) for g in item.glyphs],
                                 font_size=fs)
+            marked = item.area is None and bool(item.glyphs)     # 本文の行（ヘッダー・フッターには付けない）
+            if marked:
+                _begin_unit(c, ("p", item.para_index))
             for g in item.glyphs:
                 _draw_glyph(c, ts.margin_left + g.x, y, g)
+            if marked:
+                _end_unit(c)
             _draw_dots(c, [(ts.margin_left + g.x, y, ts.glyph_w(g), g) for g in item.glyphs], fs)
             if item.rule:
                 _draw_rule(c, ts, item)
@@ -429,8 +450,16 @@ def draw_table(c, ts, piece, highlight=False):
                         PSEUDONYM_COLOR, ts.font_size)
         _draw_highlight(c, [(ts.margin_left + g.x, PAGE_H - g.y, ts.advance(g.ch), g.highlight) for g in piece.glyphs],
                         font_size=ts.font_size)
+    cell = None                         # 字の印を付けているセル（セルの字は続けて並んでいる。layout_table）
     for g in piece.glyphs:
+        if (g.row, g.col) != cell:
+            if cell is not None:
+                _end_unit(c)
+            cell = (g.row, g.col)
+            _begin_unit(c, ("t", piece.para_index, g.row, g.col))
         _draw_glyph(c, ts.margin_left + g.x, PAGE_H - g.y, g)
+    if cell is not None:
+        _end_unit(c)
     _draw_dots(c, [(ts.margin_left + g.x, PAGE_H - g.y, ts.advance(g.ch), g) for g in piece.glyphs], ts.font_size)
     if not piece.rows:
         return

@@ -128,7 +128,9 @@ class RibbonGroup(ttk.Frame):
                 content.grid(in_=self.body, row=0, column=column, rowspan=ROWS, sticky="ns", padx=1, pady=0)
                 column += 1
             elif kind == "block":
-                content.grid(in_=self.body, row=0, column=column, rowspan=ROWS, sticky="nw", padx=(1, 6), pady=(1, 0))
+                # 上の余白は取らない（小さいボタンの列と、上の端をそろえる。VA Table で直したものを写した。2026-11-30 班長指示。
+                # pady=(1, 0) では、「レイアウト」の組の欄の並びが、隣の組のボタンより1画素下がっていた）
+                content.grid(in_=self.body, row=0, column=column, rowspan=ROWS, sticky="nw", padx=(1, 6), pady=0)
                 column += 1
             else:
                 rest, grown = carry, False

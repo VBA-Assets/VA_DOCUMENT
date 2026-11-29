@@ -1,5 +1,6 @@
 """エディター（入力欄）の操作：配置・改ページなどの記号、見出しのレベル、標準、記号の色付け、貼り付け、検索
-（現在行の強調表示と行への送りは current_line.py、表のセルの配置は table_ops.py、画像の挿入は image_ops.py）。
+（現在行の強調表示と行への送りは current_line.py、表のセルの配置は table_ops.py、画像の挿入は image_ops.py、
+蛍光ペンの状態は highlight_pen.py、［マークダウン］〔記号を隠して書式を当てる〕は marks_view.py）。
 
 メインの画面（app.MainWindow）の部品（mixin）。self.text（tk.Text）・self.session などは MainWindow が持つ。
 """
@@ -18,6 +19,8 @@ from .document import (ALIGN_MARKS, BLANK, BULLET, BULLET_MARK, CELL_ALIGN_RE, C
                        move_wraps_after_marks, parse, remove_bold, split_inline, split_lead_marks)
 from .current_line import CurrentLineMixin
 from .find_dialog import FindDialog
+from .highlight_pen import PenMixin
+from .marks_view import MarksViewMixin
 from .image_ops import ImageMixin
 from .layout import is_half
 from .pseudonym import TOKEN_RE
@@ -25,9 +28,10 @@ from .table_ops import TableCellMixin
 from .undo import undoable
 
 
-class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin):
+class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PenMixin, MarksViewMixin):
     """エディターの操作（MainWindow に混ぜて使う）。現在行の強調表示は current_line.py、表のセルの操作は table_ops.py、
-    画像の操作は image_ops.py。"""
+    画像の操作は image_ops.py、蛍光ペンの状態（［蛍光ペン］を押してから範囲を選ぶ）は highlight_pen.py、［マークダウン］は
+    marks_view.py。"""
 
     def _highlight(self):
         self.text.tag_remove("registered", "1.0", "end")
@@ -128,11 +132,6 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin):
             return
         self._toggle_wrap("**")
 
-    def on_highlight(self):
-        """選んだ文字列に蛍光ペンを付ける（==文字== で囲む。Word の Ctrl+Alt+H。2026-10-24 班長指示）。
-        既に囲まれていれば、記号を外す。蛍光ペンは確認表示だけで黄色に塗り、保存する PDF と印刷には出さない。"""
-        self._toggle_wrap("==")
-
     def on_dots(self):
         """選んだ文字列に傍点を付ける（*文字* で囲む。2026-10-24 班長指示）。既に付いていれば外す。"""
         self._toggle_wrap("*")
@@ -180,6 +179,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin):
         """選んだ文字列を wrap（** == *）で囲む。既に囲まれていれば外す。空白だけの選択には付けない。行をまたいで
         選んだときと、行の先頭から選んだときは、行ごとに囲む（_wrap_selection）。Ctrl+Z 1回で戻せる。太字と傍点は
         * の数で見分ける（「***語***」は太字と傍点。* が2つ以上なら太字、奇数なら傍点）。"""
+        self._trim_hidden_selection()       # ［マークダウン］を外しているとき、隠した記号を選んだ範囲から外す（marks_view）
         sel = self._sel_range()
         if not sel:
             return
