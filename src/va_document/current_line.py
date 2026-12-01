@@ -51,6 +51,12 @@ class CurrentLineMixin:
         self._update_nav_current()         # ナビゲーションも、カーソルのある見出しを選ぶ（navigation.py）
         line = int(self.text.index("insert").split(".")[0])
         self._sync_marks_view()             # ［マークダウン］：カーソルの行だけ記号を出し、番号を置き直す（marks_view.py）
+        if self._editor_is_empty():
+            # 字が1字もない（ファイルを開いていない・新規の白紙）ときは強調しない。行がないのに1行目が灰色に見えるため
+            # （2026-12-02 班長指摘）
+            self._current_line_at = None
+            self.text.tag_remove(CURRENT_LINE_TAG, "1.0", "end")
+            return
         ranges = self.text.tag_ranges(CURRENT_LINE_TAG)
         whole = (len(ranges) == 2 and self.text.index(ranges[0]) == f"{line}.0"
                  and self.text.index(ranges[1]) == self.text.index(f"{line}.0 +1line"))
@@ -59,6 +65,10 @@ class CurrentLineMixin:
         self._current_line_at = line
         self.text.tag_remove(CURRENT_LINE_TAG, "1.0", "end")
         self.text.tag_add(CURRENT_LINE_TAG, f"{line}.0", f"{line}.0 +1line")
+
+    def _editor_is_empty(self):
+        """エディターに字が1字もないか（現在行の強調表示を出さない。プレビューの帯も同じ。preview._show_caret）。"""
+        return self.text.compare("end -1c", "==", "1.0")
 
     def _scroll_to_third(self, index):
         """index の行を、見えていても、エディターの上から3分の1の高さに送る（see() だと端に出て、カーソルを探しにくい。

@@ -843,6 +843,40 @@ def test_current_line_is_highlighted(window):
     window.withdraw()
 
 
+def test_no_current_line_when_empty(window):
+    """字が1字もない（ファイルを開いていない・新規の白紙）ときは、エディターにもプレビューにも現在行の灰色を出さない
+    （2026-12-02 班長指摘）。字を打てば出る。"""
+    window.deiconify()
+    window.geometry("1200x800")
+    window._load_text("")
+    window.update()
+    window.refresh()
+    window.update()
+    window._show_current_line(force=True)
+    window._show_caret(scroll=False)
+    window.update()
+    assert not window.text.tag_ranges(CURRENT_LINE_TAG)
+    assert not window.canvas.find_withtag("caret")
+    window.text.insert("1.0", "本文")
+    window.text.mark_set("insert", "1.1")
+    window.text.event_generate("<KeyRelease>", keysym="a")
+    assert _on_current_line(window)
+    window.refresh()
+    window.update()
+    window._show_caret(scroll=False)
+    window.update()
+    assert window.canvas.find_withtag("caret")
+    # 字を全部消せば、また消える
+    window.text.delete("1.0", "end")
+    window.text.event_generate("<KeyRelease>", keysym="BackSpace")
+    window._show_current_line()
+    window._show_caret(scroll=False)
+    window.update()
+    assert not window.text.tag_ranges(CURRENT_LINE_TAG)
+    assert not window.canvas.find_withtag("caret")
+    window.withdraw()
+
+
 def test_linking_converts_token_lengths(window):
     """エディターは仮名なので、記号と元の語の長さの違いを換算して確認表示と連動する。"""
     window.deiconify()

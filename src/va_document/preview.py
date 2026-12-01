@@ -138,7 +138,7 @@ class PreviewMixin:
         self._caret_job = None
         self.canvas.delete("caret")
         self._caret_images, self._caret_bands = [], []
-        if not self.preview_shown():
+        if not self.preview_shown() or self._editor_is_empty():     # 字のないときは帯を出さない（2026-12-02 班長指摘）
             return
         m = self.session.layout_map
         pos = self._cursor_real()
