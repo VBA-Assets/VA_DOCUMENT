@@ -1879,6 +1879,40 @@ def test_marks_view(window):
     window.withdraw()
 
 
+def test_marks_view_places_images_and_tables(window):
+    """［書式付き］では、画像と表の行も、PDF で置く所に置く：レベル2の本文の中の画像・表は、レベル2の本文の左インデントの
+    位置に（記号は出したまま）、中央の画像は中央に（2026-12-06 班長指摘「図のマークダウンが左寄せになっている」「表も同じ」）。"""
+    text = ("# 見出し1\n## 見出し2\n本文の段落です。本文の段落です。\n[IMAGE 1]{10}\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n"
+            ":-: [IMAGE 1]{10}\n")
+    window.deiconify()
+    window.geometry("1400x800")
+    window.marks_var.set(False)
+    window.on_toggle_marks()
+    window._load_text(text)
+    window.text.mark_set("insert", "1.0")
+    window.update()
+    window.refresh()
+    window.update()
+
+    def margins(n):
+        names = [t for t in window.text.tag_names(f"{n}.0") if t.startswith("view_margin_")]
+        return [(int(window.text.tag_cget(t, "lmargin1")), int(window.text.tag_cget(t, "lmargin2"))) for t in names]
+    body = margins(3)
+    assert len(body) == 1 and body[0][1] > 0
+    left = body[0][1]                       # 本文の左インデント（2行目以降の位置）
+    assert margins(4) == [(left, left)]     # 画像
+    for n in (5, 6, 7):                     # 表の行（区切りの行も）
+        assert margins(n) == [(left, left)], n
+    assert _hidden_text(window, 4) == "" and _hidden_text(window, 6) == ""     # 画像・表の記号は出したまま
+    assert "view_center" in window.text.tag_names("8.0") and not margins(8)
+    # ［構文］では、どの行も左端に戻す
+    window.marks_var.set(True)
+    window.on_toggle_marks()
+    window.update()
+    assert not margins(4) and not margins(5)
+    window.withdraw()
+
+
 def test_marks_view_hides_highlight_marks(window):
     """［マークダウン］を外したとき、蛍光ペンの == は、表のセル・ヘッダーの行でも隠す（表の | と [HEADER] は出したまま）。
     蛍光ペンの状態では、付けた直後のカーソルの行の == も隠す。隠した記号の際まで選んでも、記号は重ならない
@@ -2539,6 +2573,45 @@ def test_copy_vamd_path(window, tmp_path):
     window.copy_path_button.invoke()
     assert window.clipboard_text() == str(window.session.vamd_path) and window.session.vamd_path.is_absolute()
     assert "パスをコピーしました" in str(window.status.cget("text"))
+
+
+def test_marks_switch_above_editor(window):
+    """エディターの表示の切り替え［構文］［書式付き］は、エディターの上の段（［パスをコピー］と同じ段）の右端に置く
+    （メモ帳にならう。2026-12-06 班長指示）。押すと記号を出す・隠し、この PC の設定に覚える。説明書きも付く。"""
+    window.deiconify()
+    window.geometry("1500x800")
+    window._load_text("# 見出し\n本文\n")
+    window.update()
+    row = window._name_row
+    syntax, formatted = window.marks_buttons["構文"], window.marks_buttons["書式付き"]
+    assert window.marks_switch.master is row and window.copy_path_button.master is row
+    assert window.marks_switch.pack_info()["side"] == "right"
+    # 段の高さは、［パスをコピー］だけのときと変わらない（ナビゲーションの題の段とそろえているため）
+    assert window.marks_switch.winfo_reqheight() <= window.copy_path_button.winfo_reqheight() + 1
+    tips = {t.widget: t.text for t in window._tooltips}
+    assert "記号" in tips[syntax] and "書式付きファイル" in tips[formatted]
+    # 名前が入りきらないときは、後ろを「…」で省き、［パスをコピー］と切り替えを押し出さない
+    window._vamd_name_text = "エディター：" + "長い名前" * 60
+    window._fit_vamd_name()
+    window.update()
+    assert str(window.doc_id_label.cget("text")).endswith("…") and window._vamd_name_tip.text == window._vamd_name_text
+    b = window.copy_path_button
+    assert b.winfo_width() >= b.winfo_reqwidth() and b.winfo_x() + b.winfo_width() <= window.marks_switch.winfo_x()
+    window._update_title()
+    window.update()
+    assert not str(window.doc_id_label.cget("text")).endswith("…") and window._vamd_name_tip.text == ""
+    hidden = lambda: bool(window.text.tag_ranges("view_hidden"))
+    window.text.mark_set("insert", "2.end")
+    syntax.invoke()
+    window.update()
+    assert window.marks_var.get() is True and window.cfg.show_marks and not hidden()
+    assert "selected" in syntax.state() and "selected" not in formatted.state()
+    formatted.invoke()
+    window.update()
+    assert window.marks_var.get() is False and not window.cfg.show_marks and hidden()
+    assert "selected" in formatted.state() and "selected" not in syntax.state()
+    syntax.invoke()
+    window.update()
 
 
 def test_no_commands_for_reusing_documents(window):
@@ -3435,12 +3508,14 @@ def test_navigation_toggle_and_tree(window):
     window._load_text(NAV_TEXT)
     window.update()
     assert not window.nav_shown() and window.nav_check.master is _group(window, "表示").body
-    # 左の列に上から［AI 連携］［プレビュー］［ナビゲーション］（2026-11-24 班長指示）、右の列に［マークダウン］［蛍光ペン］
-    # （VA Table と同じく、［蛍光ペン］を組の一番下に。2026-11-30）
+    # 左の列に上から［AI 連携］［プレビュー］［ナビゲーション］（2026-11-24 班長指示）、右の列に［蛍光ペン］（［マークダウン］の
+    # チェックは、2026-12-06 班長指示で、エディターの上の［構文］［書式付き］に移した）
     marker = next(b for b in _all_buttons(window) if str(b.cget("text")) == "蛍光ペン")
     place = lambda w: (int(w.grid_info()["column"]), int(w.grid_info()["row"]))
     assert [place(c) for c in (window.ai_check, window.preview_check, window.nav_check)] == [(0, 0), (0, 1), (0, 2)]
-    assert place(window.marks_check) == (1, 0) and place(marker) == (1, 1)
+    assert place(marker) == (1, 0)
+    assert not any(isinstance(w, tk.Checkbutton) and str(w.cget("text")) == "マークダウン"
+                   for w in _group(window, "表示").body.winfo_children())
     editor = window._work_pane.winfo_width()
     _show_navigation(window, True)
     try:

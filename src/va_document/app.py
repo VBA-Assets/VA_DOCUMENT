@@ -305,6 +305,22 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         name_row.pack(fill="x")
         self.doc_id_label = ttk.Label(name_row, style="Note.TLabel", anchor="w", padding=(4, 0, 0, 4))
         self.doc_id_label.pack(side="left")
+        self._vamd_name_text = ""
+        self._vamd_name_tip = tooltip.Tooltip(self.doc_id_label, "")       # 省いたときだけ、名前の全体を出す
+        name_row.bind("<Configure>", lambda e: self._fit_vamd_name(), add="+")
+        # 行の右端に、エディターの表示の切り替え［構文］［書式付き］（メモ帳の表示の切り替えにならう。エディターだけに効く
+        # 操作なので、エディターの上に置く。2026-12-06 班長指示。それまではリボンの「表示」の組の［マークダウン］のチェック
+        # だった）。［構文］は記号をすべて出し、［書式付き］は記号を隠して書式を当てる（marks_view.py）。この PC の設定に覚える。
+        # 右端から置き、名前が長いときに押し出されないようにする
+        self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
+        self.marks_switch = switch = ttk.Frame(name_row)
+        switch.pack(side="right", pady=(0, 4))
+        self.marks_buttons = {}
+        for text, value in (("構文", True), ("書式付き", False)):
+            b = ttk.Radiobutton(switch, text=text, value=value, variable=self.marks_var, style=theme.SEGMENT_STYLE,
+                                command=self.on_toggle_marks, takefocus=False)
+            b.pack(side="left")
+            self.marks_buttons[text] = b
         self.copy_path_button = ttk.Button(name_row, text="パスをコピー", style="Small.TButton", command=self.on_copy_path)
         self.copy_path_button.pack(side="left", padx=(8, 0), pady=(0, 4))
 
@@ -423,13 +439,8 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         self.nav_check = tk.Checkbutton(g.body, text="ナビゲーション", variable=self.nav_var,
                                         command=self.on_toggle_navigation)
         g.stack(self.nav_check)
-        # ［マークダウン］：チェックを外すと、エディターの記号を隠して書式を当てて出す（Word の［編集記号の表示］と同じ考え方。
-        # VA Table の［記号］と同じ。2026-11-30 班長指示。marks_view.py）。この PC の設定に覚える。［蛍光ペン］の上に置き、
-        # □をアイコンの真下にそろえる（VA Table と同じ）
-        self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
-        self.marks_check = tk.Checkbutton(g.body, text="マークダウン", variable=self.marks_var, command=self.on_toggle_marks,
-                                          padx=round(7 * self.icons.scale) if self.icons else 1)
-        g.stack(self.marks_check)
+        # エディターの記号を出す・隠す切り替えは、2026-12-06 班長指示で、ここ（［マークダウン］のチェック）からエディターの上の
+        # ［構文］［書式付き］に移した（_build_name_row）
         self.highlight_button = g.small("蛍光ペン", self.on_highlight)     # 押してから範囲を選ぶ（highlight_pen.py）
         # 仮名化・コピー・貼り付けは一連の操作なので、1つの組にする（2026-10-23 班長指示）。［選択範囲を仮名化］は
         # 大きいボタン、［コピー］［貼り付け］はその右に積む小さいボタンにする（2026-10-24・25 班長指示）
@@ -839,8 +850,8 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         self._fit_pdf_name()
         # 版は画面に出さない（PDF と構文ファイルの組を確かめる内部の仕組み。古い回答の知らせなどで、必要なときだけ出す。
         # 2026-10-24 班長指示）
-        self.doc_id_label.configure(text=f"エディター：{s.vamd_path.name}"
-                                    if s.version else f"エディター：{none}")
+        self._vamd_name_text = f"エディター：{s.vamd_path.name}" if s.version else f"エディター：{none}"
+        self._fit_vamd_name()
         self.copy_path_button.configure(state="normal" if s.version else "disabled")
 
     def is_blank(self):
@@ -868,9 +879,19 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
     def _fit_pdf_name(self):
         """PDF の名前が行に入りきらないときは、後ろを「…」で省き、マウスを重ねると全体を出す（［印刷］とページの番号を
         押し出さないように。2026-10-30）。行の幅がまだ決まっていないときは、省かない。"""
-        text = self._pdf_name_text
         room = (self._pdf_name_row.winfo_width() - self.print_button.winfo_reqwidth()
                 - self.page_label.winfo_reqwidth() - 16)
+        self._fit_name(self.pdf_name_label, self._pdf_name_tip, self._pdf_name_text, room)
+
+    def _fit_vamd_name(self):
+        """構文ファイルの名前も同じく省く（［パスをコピー］と、右端の［構文］［書式付き］を押し出さないように。2026-12-06）。"""
+        room = (self._name_row.winfo_width() - self.copy_path_button.winfo_reqwidth()
+                - self.marks_switch.winfo_reqwidth() - 24)
+        self._fit_name(self.doc_id_label, self._vamd_name_tip, self._vamd_name_text, room)
+
+    def _fit_name(self, label, tip, text, room):
+        """label に text を出す。room（画素）に入りきらないときは、後ろを「…」で省き、tip（マウスを重ねたときの説明）に
+        全体を出す。room が決まっていない（1 以下）ときは、省かない。"""
         shown = text
         if room > 1:
             font = tkfont.nametofont(ttk.Style(self).lookup("TLabel", "font") or "TkDefaultFont")
@@ -878,9 +899,9 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
                 while shown and font.measure(shown + "…") > room:
                     shown = shown[:-1]
                 shown += "…"
-        if str(self.pdf_name_label.cget("text")) != shown:
-            self.pdf_name_label.configure(text=shown)
-        self._pdf_name_tip.text = text if shown != text else ""
+        if str(label.cget("text")) != shown:
+            label.configure(text=shown)
+        tip.text = text if shown != text else ""
 
 
 APP_USER_MODEL_ID = "VBAAssets.VADocument.Source"

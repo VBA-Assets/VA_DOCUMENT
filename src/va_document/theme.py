@@ -94,6 +94,7 @@ def editor_font(root):
 # ナビゲーションと仮名リスト（「仮名化する語」の一覧）のスタイル（書体・字の大きさ・行の高さをオプションで変える。
 # apply_nav_prefs）。選んだ行の地は、エディターの現在行と同じ薄い灰色（2026-11-27 班長指示）
 LIST_STYLE = "Nav.Treeview"
+SEGMENT_STYLE = "Segment.Toolbutton"        # 2つのうち1つを選ぶ切り替え（［構文］［書式付き］）
 
 
 def apply_nav_prefs(root, family, size, spacing):
@@ -166,6 +167,13 @@ def apply_theme(root):
     style.map("Accent.TButton", bordercolor=[("disabled", BORDER), ("!disabled", ACCENT)])
     # 配置などの小さいボタン
     style.configure("Small.TButton", padding=(8, 1), width=-4)
+    # 2つのうち1つを選ぶ切り替え（エディターの上の［構文］［書式付き］。メモ帳の表示の切り替えにならう。2026-12-06 班長指示）。
+    # 形は小さいボタンと同じで、選んでいる側の地を押下の濃い青にする（クリックで選ぶラジオボタン。□や○は出さない）
+    seg_states = [("selected", PRESSED_BG), ("active", HOVER_BG), ("!selected", CONTROL_BG)]
+    style.configure(SEGMENT_STYLE, background=CONTROL_BG, bordercolor=BORDER, lightcolor=CONTROL_BG,
+                    darkcolor=CONTROL_BG, relief="raised", borderwidth=1, padding=(8, 1), anchor="center")
+    style.map(SEGMENT_STYLE, background=seg_states, lightcolor=seg_states, darkcolor=seg_states,
+              relief=[("selected", "raised"), ("pressed", "raised"), ("active", "raised"), ("disabled", "raised")])
     # リボンのボタン（Word のリボンと同じく、ふだんは枠も地もなく、重ねたときだけ淡い青の地と枠。班長の UI 方針の
     # 「常時、細い枠線」の、このツールだけの例外。2026-10-24 班長決定）
     # 「AI 連携」の組（RibbonBox*）は、白い地を細い灰色の枠で囲み、ほかの組（Ribbon*）と分ける（AI に渡す・取り込む

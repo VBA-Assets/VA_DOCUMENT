@@ -1,15 +1,19 @@
-"""エディターの［マークダウン］（リボンの「表示」の組。2026-11-30 班長指示。VA Table の［記号］と同じ考え方）。
+"""エディターの表示の切り替え［構文］［書式付き］（エディターの上の段の右端。2026-11-30 班長指示。VA Table と同じ考え方）。
 
 記号をいつも出すと、行頭の記号（## ・->2 ・:-: など）の分だけ段落の左端がばらばらになり、出来上がりの印象が PDF と違って
-見える。そこで、［マークダウン］のチェックを外したときは、エディターの記号を隠し、書式を当てて出す（Word の［編集記号の表示］と
-同じ考え方。この PC の設定に覚える。既定は外す）。
+見える。そこで、［書式付き］のときは、エディターの記号を隠し、書式を当てて出す（メモ帳の［構文］［書式付き］の切り替えと
+同じ考え方。この PC の設定に覚える。既定は［書式付き］）。［構文］は、記号をすべて出す。
+はじめはリボンの「表示」の組の［マークダウン］のチェックだったが、2026-12-06 班長指示で、メモ帳にならった2つの切り替えにし、
+エディターだけに効く操作なので、エディターの上（［パスをコピー］と同じ段）に移した。チェックの「マークダウン」の名前は、
+入れたときに記号を出すのか、書式を当てるのかが読み分けにくかった。以下の［マークダウン］を外したときは［書式付き］と読む。
 
 ・隠す記号：見出し（#）・箇条書き（- ）・段落番号（1. ）・配置（:=: :-: --: ）・->N と、その前後の字下げの空白、字を囲む
   記号（** == * と均等割付の [ ]{N}）。表の | と区切りの行、改ページ・セクション区切り・目次・画像の行、[HEADER] [FOOTER] は、
   隠さない（行の働きそのものを示す記号なので）。表のセル・ヘッダー・フッターの中の字を囲む記号は隠す。仮名化の記号
   （〔人名Ａ〕など）は、AI に渡る形を見せるため、いつも出す。
 ・当てる書式：中央・右は行の配置、それ以外は、PDF と同じ左の位置（layout.Typesetter.indents。字数をエディターの字の幅に
-  直す）。太字・蛍光ペン・傍点は、これまでどおり印の色や形で示す。
+  直す）。画像と表の行も、記号は出したまま、PDF で画像・表を置く所（左端・中央・右）に置く（2026-12-06 班長指摘）。
+  太字・蛍光ペン・傍点は、これまでどおり印の色や形で示す。
 ・見出し・箇条書き・段落番号の番号（「第１」「１」「・」など。組むときに付くもので、エディターの字にはない）は、行の左を
   空けた所に、灰色の字の小さな部品を重ねて出す。エディターの字には何も足さないので、字の位置の数え方は変わらない
   （字の間に絵を差し込むと、行と字の位置で場所を決めている所が 65 か所ほどずれるため、この形にした。2026-11-30）。
@@ -57,7 +61,7 @@ def _inline_marks(line, start=0):
 
 
 class MarksViewMixin:
-    """エディターの［マークダウン］（MainWindow に混ぜて使う）。"""
+    """エディターの［構文］［書式付き］（MainWindow に混ぜて使う）。"""
 
     def _init_marks_view(self):
         """self.text を作った直後に呼ぶ（蛍光ペンの状態〔highlight_pen._init_pen〕の後）。"""
@@ -76,7 +80,7 @@ class MarksViewMixin:
         return bool(self.cfg.show_marks)
 
     def on_toggle_marks(self):
-        """［マークダウン］のチェックに合わせて、エディターの記号を出す・隠す（この PC の設定に覚える）。"""
+        """［構文］（marks_var が True）なら記号を出し、［書式付き］（False）なら隠す（この PC の設定に覚える）。"""
         self.cfg.show_marks = bool(self.marks_var.get())
         config.save(self.cfg)
         self._apply_marks_view()
@@ -92,11 +96,26 @@ class MarksViewMixin:
         views = {}
         for p in parse(lines, dt):
             n = p.src_line
-            if n < 0 or p.image:
+            if n < 0:
+                continue
+            if p.image:
+                views[n + 1] = self._image_view(p, lines[n], geometry.get(n + 1), ts)
                 continue
             if p.kind == TABLE:
-                # 表の行は、字を囲む記号だけを隠す（表の | と区切りの行〔|===|〕は、行の働きを示すので出したまま）
-                rows = [k for k in range(n, p.src_end + 1) if k != n + 1]
+                # 表の行は、字を囲む記号だけを隠す（表の | と区切りの行〔|===|〕は、行の働きを示すので出したまま）。
+                # 表のすべての行（区切りの行も）を、PDF で表を置く左端に置く（layout_blocks.table_left。それまでは左端の
+                # ままで、レベル2の本文の中の表も行の頭に出ていた。2026-12-06 班長指摘）
+                laid = geometry.get(n + 1)
+                tags = []
+                if laid is not None and ts is not None:
+                    left = round(ts.table_left(laid[0]) / ts.pitch * self._char_px())
+                    if left > 0:
+                        tags.append(self._margin_tag(left, left))
+                for k in range(n, p.src_end + 1):
+                    hidden = [] if k == n + 1 else _inline_marks(lines[k])
+                    if hidden or tags:
+                        views[k + 1] = LineView(lines[k], hidden=hidden, tags=list(tags))
+                continue
             elif p.area:
                 # ヘッダー・フッターの行も、字を囲む記号だけを隠す（行頭の [HEADER] [FOOTER] は出したまま）
                 rows = [n]
@@ -127,6 +146,22 @@ class MarksViewMixin:
             v.tags.append(RIGHT_TAG)
         elif laid is not None and ts is not None:
             self._set_margin_and_number(v, *laid, ts)
+        return v
+
+    def _image_view(self, p, line, laid, ts):
+        """画像の行（[IMAGE 1]{30}）の見せ方。記号は隠さず（行の働きそのものを示すので）、PDF で画像を置く所に合わせて
+        置く：中央・表題は中央、右は右、それ以外は、画像を置ける範囲の左端（その段落の本文の左インデント。->N があれば
+        その字数。layout_blocks.image_left）。それまでは左端のままで、レベル2の本文の中の画像も行の頭に出ていた
+        （2026-12-06 班長指摘）。"""
+        v = LineView(line)
+        if p.align in (CENTER, TITLE):
+            v.tags.append(CENTER_TAG)
+        elif p.align == RIGHT:
+            v.tags.append(RIGHT_TAG)
+        elif laid is not None and ts is not None:
+            left = round(ts.image_left(laid[0]) / ts.pitch * self._char_px())
+            if left > 0:
+                v.tags.append(self._margin_tag(left, left))
         return v
 
     def _set_margin_and_number(self, v, laid, laid_lines, ts):
