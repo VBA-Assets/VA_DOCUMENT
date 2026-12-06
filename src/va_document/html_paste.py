@@ -9,9 +9,7 @@ HTML はメモリの中で読むだけで、どこにも残さない。クリッ
 見出し・箇条書き・段落番号は記号にしない（Word の番号の字は、プレーンな字のまま残る）。ブラウザーの見出しと表の見出しの
 セルは、ほぼすべてが太字で見分ける役に立たないので、太字にもしない。Excel の HTML は読まない。
 """
-import ctypes
 import re
-import sys
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
@@ -30,38 +28,6 @@ _EMPHASIS_RE = re.compile(r"(?<![-\w])(?:font-emphasize|text-emphasis(?:-style)?
 _HIGHLIGHT_RE = re.compile(r"(?<![-\w])mso-highlight:\s*([\w]+)")
 _TEXT_ALIGN_RE = re.compile(r"(?<![-\w])text-align:\s*(\w+)")
 _FRAGMENT_RE = re.compile(rb"StartFragment:(\d+).*?EndFragment:(\d+)", re.S)
-
-
-def read_html():
-    """クリップボードの HTML（CF_HTML のバイト列）。なければ None。Windows だけ。"""
-    if sys.platform != "win32":
-        return None
-    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
-    user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
-    user32.RegisterClipboardFormatW.restype = ctypes.c_uint
-    user32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
-    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
-    user32.GetClipboardData.argtypes = [ctypes.c_uint]
-    user32.GetClipboardData.restype = ctypes.c_void_p
-    kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
-    kernel32.GlobalSize.restype = ctypes.c_size_t
-    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-    kernel32.GlobalLock.restype = ctypes.c_void_p
-    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    fmt = user32.RegisterClipboardFormatW("HTML Format")
-    if not fmt or not user32.IsClipboardFormatAvailable(fmt) or not user32.OpenClipboard(None):
-        return None
-    try:
-        handle = user32.GetClipboardData(fmt)
-        pointer = kernel32.GlobalLock(handle) if handle else None
-        if not pointer:
-            return None
-        try:
-            return ctypes.string_at(pointer, kernel32.GlobalSize(handle))
-        finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
 
 
 def fragment(data):

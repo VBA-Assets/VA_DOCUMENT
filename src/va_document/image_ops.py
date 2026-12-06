@@ -1,4 +1,4 @@
-"""エディターへの画像の挿入（［画像］・クリップボードの画像の貼り付け。[IMAGE 1]{30}。2026-10-29 班長決定。検討_画像の挿入.md）。
+"""エディターへの画像の挿入（［画像］・クリップボードの画像の貼り付け〔paste_ops〕・エクスプローラーから落とした画像のファイル。[IMAGE 1]{30}。2026-10-29 班長決定。検討_画像の挿入.md）。
 
 メインの画面（app.MainWindow）の部品（mixin。editor_ops.EditorMixin が混ぜる）。self.text（tk.Text）・self.session は
 MainWindow が持つ。画像のデータは session.images（メモリの中だけ）に入れ、エディターには記号の行だけを入れる。
@@ -23,6 +23,24 @@ class ImageMixin:
             self._post_image_menu(mark[0])
             return
         paths = filedialog.askopenfilenames(parent=self, title="画像を入れる", filetypes=images.FILE_TYPES)
+        pictures = self._read_picture_files(paths)
+        if pictures:
+            self.insert_pictures(pictures)
+
+    def drop_pictures(self, paths, at=None):
+        """エクスプローラーから落とした画像のファイルを入れる（2026-12-06 班長指摘「図のドラッグアンドドロップができない」）。
+        at は、エディターに落としたときの、落とした所の字の位置（その行の次に入れる）。ほかの所（プレビューなど）に落としたときは
+        None で、［画像］と同じくカーソルの行の次に入れる。ファイルの名前・パスはどこにも残さない（images）。"""
+        pictures = self._read_picture_files(paths)
+        if not pictures:
+            return
+        if at:
+            self.text.mark_set("insert", at)
+        self.text.focus_set()
+        self.insert_pictures(pictures)
+
+    def _read_picture_files(self, paths):
+        """画像のファイルを読んで [Picture] にする。読めないファイルがあれば、その数を知らせる（入れない）。"""
         pictures, failed = [], 0
         for path in paths:
             try:
@@ -31,8 +49,7 @@ class ImageMixin:
                 failed += 1
         if failed:
             messagebox.showerror(APP_NAME, f"画像として読めないファイルが {failed} つありました（入れていません）。", parent=self)
-        if pictures:
-            self.insert_pictures(pictures)
+        return pictures
 
     def _post_image_menu(self, number):
         self._post_button_menu(self.image_button, self._image_menu_items(number))
@@ -113,13 +130,3 @@ class ImageMixin:
         self.status.configure(text=f"画像を {len(lines)} つ入れました（{'、'.join(lines)}）。幅は、エディターで"
                                    "{ } の中の字数を直して変えられます。Ctrl+Z で入れる前に戻せます。")
         self.refresh()
-
-    def paste_pictures(self):
-        """Ctrl+V で、クリップボードに字がないとき（editor_ops._on_paste から呼ぶ）：クリップボードの画像（エクスプローラーで
-        コピーした画像ファイルも）を入れる。入れたら True。Win+V で選んだ画像も、Windows が置き直してから Ctrl+V を送るので、
-        ここを通る。クリップボードは、利用者が Ctrl+V を押したときだけ読む。"""
-        pictures = images.from_clipboard()
-        if not pictures:
-            return False
-        self.insert_pictures(pictures)
-        return True

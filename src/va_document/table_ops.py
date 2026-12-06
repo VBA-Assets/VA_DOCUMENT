@@ -237,7 +237,7 @@ class TableCellMixin:
             k = 0 if step > 0 else len(cell_separators(self._line(n))) - 2
 
     def paste_table(self, clip):
-        """Ctrl+V（editor_ops._on_paste から呼ぶ）：クリップボードの字が Excel・Word の表のコピーなら、カーソルのある行の
+        """Ctrl+V（paste_ops._on_paste から呼ぶ）：クリップボードの字が Excel・Word の表のコピーなら、カーソルのある行の
         次に表として入れる（画像の貼り付けと同じ位置）。入れたら True。"""
         lines = clipboard_table(self.session.dictionary.pseudonymize(clip))
         if lines is None:

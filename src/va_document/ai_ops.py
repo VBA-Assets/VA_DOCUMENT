@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from tkinter import TclError, filedialog, messagebox
 
-from . import APP_NAME, config, errors, vamd
+from . import APP_NAME, clipboard, config, errors, vamd
 from .dialogs import UNREGISTER, ChangedOutsideDialog, EditDialog, LoadEntriesDialog, RegisterDialog
 from .pseudonym import KINDS, NotRegistrable, token_label, trim_selection
 from .recover import PdfMismatch
@@ -304,7 +304,7 @@ class AiMixin:
 
     def on_import(self):
         """［貼り付け］：クリップボードの AI の回答を、確認の画面なしでエディターに取り込む（2026-10-23 班長決定）。"""
-        clip = self.clipboard_text() or ""        # clipboard_get は長い文章で字が化けることがある（editor_ops）
+        clip = clipboard.peek(self).text           # コピーしたファイルのときは ""（パスを回答として読まない）
         if not vamd.has_separator(clip) and "==== VA Document" not in clip:
             messagebox.showinfo(APP_NAME, "クリップボードに AI の回答がありません。\n"
                                 "AI の画面で、回答のコードブロックのコピーボタンを押してから、［貼り付け］を押してください"

@@ -13,14 +13,16 @@ import io
 import math
 from dataclasses import dataclass
 
-from PIL import Image, ImageGrab, ImageOps
+from PIL import Image, ImageOps
 
 MAX_SIDE = 2500             # 長い辺の画素数の上限（A4 の幅を 300dpi で印刷するのに足りる大きさ）
 JPEG_QUALITY = 95
 PNG_LIMIT = 1_500_000       # これを超える PNG は、JPEG と比べて小さいほうにする
 SCREEN_DPI = 96             # 入れるときの幅（画像の大きさを、この解像度で置いた幅）
-# ファイルを選ぶ画面に出す形式（Pillow が読めるもの）
-FILE_TYPES = (("画像", "*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff"), ("すべてのファイル", "*.*"))
+# 画像のファイルの拡張子（Pillow が読めるもの）。ファイルを選ぶ画面に出す形式と、エクスプローラーから落としたファイルを
+# 画像として入れるかの見分け（file_ops.open_dropped）に使う
+SUFFIXES = (".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff")
+FILE_TYPES = (("画像", " ".join(f"*{s}" for s in SUFFIXES)), ("すべてのファイル", "*.*"))
 
 
 class NotImage(ValueError):
@@ -83,32 +85,15 @@ def from_bytes(data):
     return from_image(im)
 
 
+def is_image_path(path):
+    """拡張子が画像のファイルか（中身は読まない。読めるかは from_file で分かる）。"""
+    return str(path).lower().endswith(SUFFIXES)
+
+
 def from_file(path):
     """画像ファイルを読む（ファイルの名前・パスは残さない）。"""
     with open(path, "rb") as f:
         return from_bytes(f.read())
-
-
-def from_clipboard():
-    """クリップボードの画像を読む（利用者が Ctrl+V を押したときだけ呼ぶ）。画像があれば [Picture]、画像ファイルを
-    コピーしたもの（エクスプローラーでコピーしたファイル）なら、そのうちの画像ファイルの [Picture]、なければ []。
-    Windows ではメモリの中で読み（PNG か DIB。クリップボードの履歴〔Win+V〕から選んだものも、Windows が置き直して
-    から Ctrl+V を送るので同じ道を通る）、Mac では osascript の出力から読む。どちらも一時ファイルを作らない。"""
-    try:
-        got = ImageGrab.grabclipboard()
-    except Exception:
-        return []
-    if got is None:
-        return []
-    if isinstance(got, list):
-        out = []
-        for path in got:
-            try:
-                out.append(from_file(path))
-            except (OSError, NotImage):
-                continue        # 画像でないファイルは入れない
-        return out
-    return [from_image(got, jpeg=False)]
 
 
 def natural_chars(picture, pitch):

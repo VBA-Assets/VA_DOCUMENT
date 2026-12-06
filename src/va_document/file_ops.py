@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from . import APP_NAME, config, errors, naiyou, printing, vamd
+from . import APP_NAME, config, errors, images, naiyou, printing, vamd
 from .dialogs import ChangedOutsideDialog, MissingDialog, NaiyouDialog, PrintDialog
 from .doctypes import PAGE_NUMBER_LABELS, PAGE_NUMBER_NONE
 from .document import image_mark
@@ -56,13 +56,29 @@ class FileMixin:
 
     def _on_file_drop(self, event):
         # 落とす操作が終わってから開く（落としている間に確認の画面を出すと、エクスプローラーが待たされる）
-        self.after(0, lambda: self.open_dropped(dropped_paths(event.data)))
+        at = self._drop_index(event)
+        self.after(0, lambda: self.open_dropped(dropped_paths(event.data), at))
         return event.action
 
-    def open_dropped(self, paths):
+    def _drop_index(self, event):
+        """エディターに落としたときの、落とした所の字の位置（ほかの所に落としたときは None）。"""
+        if getattr(event, "widget", None) is not self.text:
+            return None
+        try:
+            x = int(event.x_root) - self.text.winfo_rootx()
+            y = int(event.y_root) - self.text.winfo_rooty()
+        except (AttributeError, TypeError, ValueError):
+            return None
+        return self.text.index(f"@{x},{y}")
+
+    def open_dropped(self, paths, at=None):
         """落としたファイルを開く（［開く］と同じ。保存していない変更があれば、先に尋ねる）。開くのは1つだけで、
         2つ以上・フォルダ・開けない種類（Excel・古い形式の Word〔.doc〕など。テキストとして読むと文字化けする）は開かずに
-        知らせる。"""
+        知らせる。落としたファイルがすべて画像のファイルなら、開かずに画像として入れる（いくつでもよい。at は、エディターに
+        落としたときの落とした所。image_ops.drop_pictures。2026-12-06 班長指摘「図のドラッグアンドドロップができない」）。"""
+        if paths and all(images.is_image_path(p) and not Path(p).is_dir() for p in paths):
+            self.drop_pictures(paths, at)
+            return
         if len(paths) != 1:
             messagebox.showinfo(APP_NAME, "開くファイルを1つだけ落としてください。", parent=self)
             return

@@ -10,7 +10,7 @@ tk = pytest.importorskip("tkinter")
 
 from tkinter import messagebox  # noqa: E402
 
-from va_document import ai_ops, app, config, diagnostics, file_ops, preview, theme, vamd  # noqa: E402
+from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, preview, theme, vamd  # noqa: E402
 from va_document.document import (BULLET_MARK, CENTER_MARK, HEADING_BUTTON_MARK, PAGE_BREAK_MARK,  # noqa: E402
                                   RIGHT_MARK)
 from va_document.pdfwriter import read_id  # noqa: E402
@@ -106,11 +106,11 @@ def test_editor_is_always_pseudonymized(window, monkeypatch):
     window.refresh()
     assert window.raw_text().endswith("〔人名Ａ〕は認める。")
     # 仮名化した語を含む文章を貼ると、記号に置き換えて貼る（そのほかの文章は、ふつうの貼り付けに任せる）
-    monkeypatch.setattr(window, "clipboard_text", lambda: "甲野太郎の陳述書と〔人名Ｚ〕の陳述書")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎の陳述書と〔人名Ｚ〕の陳述書")
     window.text.mark_set("insert", "end")
     assert window._on_paste() == "break"
     assert window.raw_text().endswith("〔人名Ａ〕の陳述書と〔人名Ｚ〕の陳述書")
-    monkeypatch.setattr(window, "clipboard_text", lambda: "ふつうの文章")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "ふつうの文章")
     assert window._on_paste() is None
     # 選んだ語を仮名化すると、エディターの同じ語がすべて記号になる
     window._load_text(TEXT + "乙山花子と乙山花子。\n")
@@ -304,7 +304,7 @@ def test_save_and_import(window, tmp_path, monkeypatch):
     # （班長のクリップボードを書き換えないよう、クリップボードの読み取りを差し替える）
     body = vamd.read_file(window.session.vamd_path).body_text.replace("争う。", "否認する。")
     answer = "直しました。\n```\n" + vamd.separator_line(window.session.doc_id, 1, window.session.settings) + "\n" + body + "\n```\n"
-    monkeypatch.setattr(window, "clipboard_text", lambda: answer)
+    monkeypatch.setattr(clipboard, "text", lambda widget: answer)
     window.on_import()
     assert "〔人名Ａ〕の主張は否認する。" in window.raw_text()          # エディターは仮名のまま
     assert "甲野太郎の主張は否認する。" in window.real_text()
@@ -362,6 +362,48 @@ def test_drop_file_from_explorer(window, tmp_path, monkeypatch):
     assert window.raw_text().rstrip("\n") == "# 認否\n認める。"
 
 
+def test_drop_image_files(window, tmp_path, monkeypatch):
+    """エクスプローラーから画像のファイルを落とすと、開かずに画像として入れる（2026-12-06 班長指摘「図のドラッグアンドドロップが
+    できない」）。エディターに落としたときは落とした所の行の次に、ほかの所ならカーソルの行の次に入れる。画像と画像でないファイルを
+    一緒に落としたときは、これまでどおり開かずに知らせる。"""
+    from types import SimpleNamespace
+    from PIL import Image
+    shown, errors_ = [], []
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a[1]))
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: errors_.append(a[1]))
+    monkeypatch.setattr(messagebox, "askyesnocancel", lambda *a, **k: pytest.fail("開かない（変更を尋ねない）"))
+    png = tmp_path / "落とした 画像.PNG"            # 空白を含む名前・大文字の拡張子
+    Image.new("RGB", (400, 300), (30, 90, 160)).save(png, "PNG")
+    jpg = tmp_path / "写真.jpg"
+    Image.new("RGB", (200, 100), (200, 90, 60)).save(jpg, "JPEG")
+    window.text.mark_set("insert", "end")
+    window.open_dropped(file_ops.dropped_paths(f"{{{png}}} {jpg}"))
+    lines = window.raw_text().rstrip("\n").split("\n")
+    assert lines[-2:] == ["[IMAGE 1]{25}", "[IMAGE 2]{13}"] and not shown and not errors_
+    assert str(tmp_path) not in window.raw_text() and "写真" not in window.raw_text()    # 名前・パスは残さない
+    window.text.edit_undo()                                    # Ctrl+Z 1回で戻る
+    assert "[IMAGE" not in window.raw_text()
+    # エディターに落とした所（2行目）の次に入れる
+    window.text.mark_set("insert", "end")
+    window.open_dropped([str(jpg)], at="2.3")
+    assert window.raw_text().split("\n")[2] == "[IMAGE 3]{13}"
+    window.text.edit_undo()
+    # 画像と画像でないファイル：開かずに知らせる。読めない画像は、読めないと知らせる
+    md = tmp_path / "文書.md"
+    md.write_text("本文", encoding="utf-8")
+    window.open_dropped([str(png), str(md)])
+    broken = tmp_path / "壊れた.png"
+    broken.write_bytes(b"not a png")
+    window.open_dropped([str(broken)])
+    assert "1つだけ" in shown[0] and "読めないファイルが 1 つ" in errors_[0]
+    assert window.raw_text() == PSEUDO
+    # 落とした所：エディターに落としたときだけ字の位置、ほかの所なら None
+    event = SimpleNamespace(widget=window.canvas, x_root=0, y_root=0)
+    assert window._drop_index(event) is None
+    event = SimpleNamespace(widget=window.text, x_root=window.text.winfo_rootx() + 2, y_root=window.text.winfo_rooty() + 2)
+    assert re.fullmatch(r"\d+\.\d+", window._drop_index(event))
+
+
 def test_dropped_paths_keep_backslashes():
     """Windows のパス（円記号）と空白を含むパスを壊さない。"""
     assert file_ops.dropped_paths(r"{C:\Users\a b\文書.vamd} C:\x\y.pdf") == [r"C:\Users\a b\文書.vamd", r"C:\x\y.pdf"]
@@ -371,10 +413,10 @@ def test_paste_rejects_other_document_and_plain_text(window, tmp_path, monkeypat
     shown = []
     monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: shown.append(("error", a[1])))
     monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(("info", a[1])))
-    monkeypatch.setattr(window, "clipboard_text", lambda: "ふつうの文章")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "ふつうの文章")
     window.on_import()
-    monkeypatch.setattr(window, "clipboard_text",
-                        lambda: "==== VA Document 文書ID ZZZZZZZZ 版 1 ====\n# 認否\n認める。")
+    monkeypatch.setattr(clipboard, "text",
+                        lambda widget: "==== VA Document 文書ID ZZZZZZZZ 版 1 ====\n# 認否\n認める。")
     window.on_import()
     assert [k for k, _ in shown] == ["info", "error"] and "別の文書" in shown[1][1]
     assert window.raw_text() == PSEUDO        # どちらも、エディターは変わらない
@@ -386,7 +428,7 @@ def test_paste_warns_about_removed_paragraphs_and_tokens(window, tmp_path, monke
     warned = []
     monkeypatch.setattr(messagebox, "showwarning", lambda *a, **k: warned.append(a[1]))
     sep = vamd.separator_line(window.session.doc_id, 1, window.session.settings)
-    monkeypatch.setattr(window, "clipboard_text", lambda: sep + "\n原告　〔人名Ａ〕\n:=: 準備書面（１）\n# 認否\n")
+    monkeypatch.setattr(clipboard, "text", lambda widget: sep + "\n原告　〔人名Ａ〕\n:=: 準備書面（１）\n# 認否\n")
     window.on_import()
     assert len(warned) == 1 and "消えた段落（1）" in warned[0] and "甲野太郎の主張は争う。" in warned[0]
 
@@ -397,7 +439,7 @@ def test_paste_drops_ai_marker_lines(window, tmp_path, monkeypatch):
     assert window.on_save()
     body = window.raw_text().rstrip("\n")
     sep = vamd.separator_line(window.session.doc_id, 1, window.session.settings)
-    monkeypatch.setattr(window, "clipboard_text", lambda: sep + "\n" + body + "\n<?thinking_complete?>\n")
+    monkeypatch.setattr(clipboard, "text", lambda widget: sep + "\n" + body + "\n<?thinking_complete?>\n")
     window.on_import()
     assert "<?thinking_complete?>" not in window.raw_text()
     assert "AI の内部の目印と思われる行 1 行（<?thinking_complete?>）を除きました" in window.status.cget("text")
@@ -2558,7 +2600,7 @@ def test_copy_vamd_saves_first_and_tells(window, tmp_path, monkeypatch):
     window.on_copy_vamd()
     assert window.session.version == 1
     assert window.status.cget("text").startswith("版 1 を保存し、AI に渡す構文ファイル")
-    assert window.clipboard_text() == window.session.vamd_path.read_text(encoding="utf-8")
+    assert clipboard.text(window) == window.session.vamd_path.read_text(encoding="utf-8")
     window.on_copy_vamd()                    # 保存していない変更がなければ、保存しない
     assert window.session.version == 1 and window.status.cget("text").startswith("AI に渡す構文ファイル")
 
@@ -2571,7 +2613,7 @@ def test_copy_vamd_path(window, tmp_path):
     assert str(window.copy_path_button.cget("state")) == "normal"
     window.clipboard_clear()
     window.copy_path_button.invoke()
-    assert window.clipboard_text() == str(window.session.vamd_path) and window.session.vamd_path.is_absolute()
+    assert clipboard.text(window) == str(window.session.vamd_path) and window.session.vamd_path.is_absolute()
     assert "パスをコピーしました" in str(window.status.cget("text"))
 
 
@@ -2982,7 +3024,7 @@ def test_table_keys_reach_the_editor(window, monkeypatch):
     window.text.mark_set("insert", "1.2")
     window.text.event_generate("<Tab>")
     assert window._line(1) == "本文\t"
-    monkeypatch.setattr(window, "clipboard_text", lambda: "字\t字\n字\t字")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "字\t字\n字\t字")
     window.text.event_generate("<Control-Shift-Key-V>")
     assert window._line(1) == "本文\t字\t字" and window._line(2) == "字\t字"
 
@@ -3000,7 +3042,7 @@ def test_table_tab_moves_to_blank_cell(window):
 def test_paste_excel_table(window, monkeypatch):
     """Ctrl+V：表のコピーは、カーソルの行の次に表として貼る（仮名化した語は記号に）。Ctrl+Z 1回で戻る。
     Ctrl+Shift+V は字のまま貼る。"""
-    monkeypatch.setattr(window, "clipboard_text", lambda: "氏名\t金額\r\n甲野太郎\t1,080,000\r\nA|B\t\r\n")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "氏名\t金額\r\n甲野太郎\t1,080,000\r\nA|B\t\r\n")
     window.text.mark_set("insert", "4.2")
     assert window._on_paste() == "break"
     assert _text_lines(window)[3:8] == [PSEUDO.split("\n")[3], "| 氏名 | 金額 |", "|---|---|",
@@ -3054,7 +3096,7 @@ def test_editor_context_menu(window, monkeypatch):
     assert menu.entrycget("選択範囲を仮名化…", "state") == "disabled"
 
     # ［貼り付け］は Ctrl+V と同じ働き（仮名化した語を記号に置き換える）
-    monkeypatch.setattr(window, "clipboard_text", lambda: "甲野太郎")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎")
     menu.invoke(1)
     assert window._line(2) == ":〔人名Ａ〕=: 準備書面（１）"
     window.text.edit_undo()
@@ -3161,11 +3203,10 @@ def test_image_width_without_braces_and_lowercase(window):
 
 def test_paste_word_formats(window, monkeypatch):
     """Ctrl+V：Word の書式を記号にして貼る。行の途中では配置の記号を付けない。Ctrl+Z 1回で戻る。Ctrl+Shift+V は字だけ。"""
-    from va_document import html_paste
     from test_html_paste import cf_html
     data = cf_html("<p align=center style='text-align:center'><b>甲野太郎</b>の主張</p><p>次の行</p>")
-    monkeypatch.setattr(html_paste, "read_html", lambda: data)
-    monkeypatch.setattr(window, "clipboard_text", lambda: "甲野太郎の主張\n次の行")
+    monkeypatch.setattr(clipboard, "html", lambda: data)
+    monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎の主張\n次の行")
     window.text.mark_set("insert", "end-1c")
     assert window._on_paste() == "break"
     assert _text_lines(window)[4:6] == [":-: **〔人名Ａ〕**の主張", "次の行"]
@@ -3182,11 +3223,10 @@ def test_paste_word_formats(window, monkeypatch):
 
 def test_paste_browser_formats(window, monkeypatch):
     """Ctrl+V：ブラウザーの書式も記号にして貼る。Ctrl+Shift+V は字だけ。"""
-    from va_document import html_paste
     from test_html_paste import browser_html
     data = browser_html('<p style="font-weight: 400"><strong>甲野太郎</strong>の主張</p><p style="text-align: right">次の行</p>')
-    monkeypatch.setattr(html_paste, "read_html", lambda: data)
-    monkeypatch.setattr(window, "clipboard_text", lambda: "甲野太郎の主張\n\n次の行")
+    monkeypatch.setattr(clipboard, "html", lambda: data)
+    monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎の主張\n\n次の行")
     window.text.mark_set("insert", "end-1c")
     assert window._on_paste() == "break"
     assert _text_lines(window)[4:7] == ["**〔人名Ａ〕**の主張", "", "--: 次の行"]
@@ -3198,19 +3238,18 @@ def test_paste_browser_formats(window, monkeypatch):
 
 
 def test_paste_word_table_is_placed_like_table(window, monkeypatch):
-    from va_document import html_paste
     from test_html_paste import cf_html
     data = cf_html("<table><tr><td><p><b>項目</b></p></td><td><p>金額</p></td></tr>"
                    "<tr><td><p>休業</p></td><td><p align=right>100</p></td></tr></table>")
-    monkeypatch.setattr(html_paste, "read_html", lambda: data)
-    monkeypatch.setattr(window, "clipboard_text", lambda: "項目\t金額\n休業\t100\n")
+    monkeypatch.setattr(clipboard, "html", lambda: data)
+    monkeypatch.setattr(clipboard, "text", lambda widget: "項目\t金額\n休業\t100\n")
     window.text.mark_set("insert", "4.1")
     assert window._on_paste() == "break"
     assert _text_lines(window)[4:7] == ["| **項目** | 金額 |", "|---|---|", "| 休業 | --: 100 |"]
 
 
 def test_paste_plain_replaces_selection_in_one_undo(window, monkeypatch):
-    monkeypatch.setattr(window, "clipboard_text", lambda: "字\t字")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "字\t字")
     window.text.tag_add("sel", "4.0", "4.3")
     window.text.mark_set("insert", "4.3")
     window.on_paste_plain()
@@ -3246,20 +3285,44 @@ def test_empty_table_goes_through_save(window, tmp_path):
 def test_paste_image_from_clipboard(window, monkeypatch):
     """Ctrl+V：クリップボードに字がなく画像だけがあれば画像を入れる（Win+V で選んだ画像も、ここを通る）。字があれば
     （Excel・Word からのコピーは字と画像の両方）、今までどおり字を貼る。"""
-    from va_document import image_ops
     calls = []
-    monkeypatch.setattr(window, "clipboard_text", lambda: None)
-    monkeypatch.setattr(image_ops.images, "from_clipboard", lambda: calls.append(1) or [_picture(), _picture()])
+    monkeypatch.setattr(clipboard, "text", lambda widget: None)
+    monkeypatch.setattr(clipboard, "pictures", lambda: calls.append(1) or [_picture(), _picture()])
     window.text.mark_set("insert", "end")
     assert window._on_paste() == "break"
     assert window.raw_text().rstrip("\n").split("\n")[-2:] == ["[IMAGE 1]{25}", "[IMAGE 2]{25}"]
     window.text.edit_undo()                                   # 2つとも Ctrl+Z 1回で戻る
     assert "[IMAGE" not in window.raw_text()
-    monkeypatch.setattr(window, "clipboard_text", lambda: "ふつうの文章")
+    monkeypatch.setattr(clipboard, "text", lambda widget: "ふつうの文章")
     assert window._on_paste() is None and len(calls) == 1
-    monkeypatch.setattr(window, "clipboard_text", lambda: None)
-    monkeypatch.setattr(image_ops.images, "from_clipboard", lambda: [])
+    monkeypatch.setattr(clipboard, "text", lambda widget: None)
+    monkeypatch.setattr(clipboard, "pictures", lambda: [])
     assert window._on_paste() is None
+
+
+def test_paste_copied_image_file_not_path(window, monkeypatch):
+    """エクスプローラーでコピーしたファイル：Tk はパスを字として返すが、パスを貼らずに画像を入れる（2026-12-06）。
+    画像でないファイルなら、何も貼らずに知らせる。Ctrl+Shift+V でもパスを貼らない。"""
+    monkeypatch.setattr(clipboard, "has_files", lambda: True)
+    monkeypatch.setattr(clipboard, "text", lambda widget: "D:/架空のフォルダ/架空.png")
+    monkeypatch.setattr(clipboard, "pictures", lambda: [_picture()])
+    window.text.mark_set("insert", "end")
+    assert window._on_paste() == "break"
+    assert window.raw_text().rstrip("\n").split("\n")[-1] == "[IMAGE 1]{25}"
+    assert "架空のフォルダ" not in window.raw_text()
+    window.text.edit_undo()
+    before = window.raw_text()
+    monkeypatch.setattr(clipboard, "pictures", lambda: [])
+    assert window._on_paste() == "break"
+    assert window.raw_text() == before and "画像として入れられるファイルがありません" in window.status.cget("text")
+    assert window.on_paste_plain() == "break"
+    assert window.raw_text() == before and "字として貼りません" in window.status.cget("text")
+    # ［貼り付け］（AI の回答の取り込み）も、パスを回答として読まない
+    shown = []
+    monkeypatch.setattr(clipboard, "text", lambda widget: "==== VA Document 文書ID D:/架空のフォルダ/架空.png")
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a[1]))
+    window.on_import()
+    assert window.raw_text() == before and "AI の回答がありません" in shown[0]
 
 
 def test_save_asks_when_image_data_is_missing(window, tmp_path, monkeypatch):

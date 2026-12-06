@@ -9,7 +9,7 @@ import math
 import re
 import tkinter as tk
 
-from . import html_paste, theme, vamd
+from . import theme, vamd
 from .document import (ALIGN_MARKS, BLANK, BULLET, BULLET_MARK, CELL_ALIGN_RE, CENTER_MARK, DISTRIBUTE_CLOSE_RE, DISTRIBUTE_OPEN,
                        HEADING, HEADING_BUTTON_MARK, HEADING_MARK_RE,
                        LEFT_INDENT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK, SECTION_BREAK,
@@ -21,6 +21,7 @@ from .current_line import CurrentLineMixin
 from .find_dialog import FindDialog
 from .highlight_pen import PenMixin
 from .marks_view import MarksViewMixin
+from .paste_ops import PasteMixin
 from .image_ops import ImageMixin
 from .layout import is_half
 from .pseudonym import TOKEN_RE
@@ -28,7 +29,7 @@ from .table_ops import TableCellMixin
 from .undo import undoable
 
 
-class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PenMixin, MarksViewMixin):
+class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenMixin, MarksViewMixin):
     """エディターの操作（MainWindow に混ぜて使う）。現在行の強調表示は current_line.py、表のセルの操作は table_ops.py、
     画像の操作は image_ops.py、蛍光ペンの状態（［蛍光ペン］を押してから範囲を選ぶ）は highlight_pen.py、［マークダウン］は
     marks_view.py。"""
@@ -785,73 +786,6 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PenMixin, MarksV
             menu.add_command(label=self.REGISTER_MENU_LABEL, command=self.on_register)
         elif not shown and has:
             menu.delete(2, "end")
-
-    def clipboard_text(self):
-        """クリップボードの字（なければ None）。clipboard_get ではなく selection_get で読む：Tk の clipboard_get は、
-        VA Document 自身がクリップボードに置いた約 4000 バイトを超える文章を読み戻すと、その区切りで日本語の字が化ける
-        （Tk 8.6.15。2026-10-29 に確かめた。ほかのアプリから写した文章は化けない）。"""
-        try:
-            return self.selection_get(selection="CLIPBOARD")
-        except tk.TclError:
-            return None
-
-    def _on_paste(self, event=None):
-        """貼り付け（Ctrl+V）は、仮名化した語を記号に置き換えて貼る（エディターは常に仮名。2026-10-24）。
-        クリップボードに字がなく画像だけがあれば、画像を入れる（Win+V で選んだ画像も、Windows が置き直してから Ctrl+V を
-        送るので、ここを通る。字と画像の両方があれば〔Excel・Word からのコピー〕、今までどおり字を貼る。2026-10-29 班長決定）。
-        字が Excel・Word の表のコピーなら、表として貼る（table_ops）。Word・ブラウザーの書式（太字・傍点・蛍光ペン・配置）は、
-        記号にして残す（html_paste。2026-10-31 班長決定）。"""
-        clip = self.clipboard_text()
-        if not clip:
-            return "break" if self.paste_pictures() else None
-        if self.paste_html(clip) or self.paste_table(clip):
-            return "break"
-        if not self.session.dictionary.spans(clip):
-            return None
-        self._paste_text(clip)
-        return "break"
-
-    def paste_html(self, clip):
-        """Word・ブラウザーからコピーした書式付きの字を、書式を記号にして貼る。貼ったら True。字はプレーンな字（clip）のまま変えず、
-        書式を読めないときは False（呼ぶ側が、これまでどおりに貼る）。行の途中に貼るときは、1行目に配置の記号を付けない。"""
-        data = html_paste.read_html()
-        if not data:
-            return False
-        blank = not self._sel_range() and not self.text.get("insert linestart", "insert lineend").strip()
-        lines = html_paste.convert(data, clip, self.session.dictionary, first_align=blank)
-        if lines is None:
-            return False
-        with undoable(self.text):
-            if self._sel_range():
-                self.text.delete("sel.first", "sel.last")
-            if any(is_table_line(line) for line in lines):
-                first = self._insert_block(lines)
-                self.text.mark_set("insert", f"{first + len(lines) - 1}.end")
-            else:
-                self.text.insert("insert", "\n".join(lines))
-        self.text.see("insert")
-        self.status.configure(text="書式を記号にして貼りました。Ctrl+Z で戻し、Ctrl+Shift+V で字のまま貼れます。")
-        return True
-
-    def on_paste_plain(self):
-        """Ctrl+Shift+V：表にせず、字のまま貼る（仮名化した語は Ctrl+V と同じく記号に置き換える。2026-10-31 班長決定）。"""
-        clip = self.clipboard_text()
-        if clip:
-            self._paste_text(clip)
-        return "break"
-
-    def _paste_text(self, clip):
-        """クリップボードの字を、仮名化した語を記号に置き換えて貼る。"""
-        spans = self.session.dictionary.spans(clip)
-        with undoable(self.text):
-            try:
-                self.text.delete("sel.first", "sel.last")
-            except tk.TclError:
-                pass
-            self.text.insert("insert", self.session.dictionary.pseudonymize(clip))
-        self.text.see("insert")
-        if spans:
-            self.status.configure(text=f"貼り付けた文章の仮名化する語 {len(spans)} か所を、記号に置き換えました。")
 
 
 # 表の行の、セルの先頭の配置の記号（| の後。太字・蛍光ペンの記号の内側にあってもよい）。group(2) が配置の記号
