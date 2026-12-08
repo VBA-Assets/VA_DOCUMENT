@@ -7,7 +7,7 @@ import tkinter as tk
 from bisect import bisect_left
 
 from . import theme
-from .document import (CELL_ALIGN_RE, CENTER_MARK, RIGHT_MARK, SEP_COLUMN_RE, cell_separators, is_table_line,
+from .document import (CELL_ALIGN_RE, CENTER_MARK, LEFT_MARK, RIGHT_MARK, SEP_COLUMN_RE, cell_separators, is_table_line,
                        parse_separator, separator_widths, split_cells, with_column_widths)
 from .undo import undoable
 
@@ -330,11 +330,11 @@ class TableCellMixin:
                 self.text.insert(f"{n}.{pos}", mark)
 
     def _align_columns(self, columns, mark):
-        """区切りの行のセルの : を付け替える（中央は :---:、右は ---:）。すべての列が既にその配置なら、
-        左（---）に戻す。- と = の種類と数は変えない（2重線の設定は変わらない）。"""
+        """区切りの行のセルの : を付け替える（左は :---、中央は :---:、右は ---:）。すべての列が既にその配置なら、
+        標準の左（---）に戻す。- と = の種類と数は変えない（2重線の設定は変わらない）。"""
         if not columns:
             return
-        want = {CENTER_MARK: (True, True), RIGHT_MARK: (False, True)}[mark]
+        want = {LEFT_MARK: (True, False), CENTER_MARK: (True, True), RIGHT_MARK: (False, True)}[mark]
 
         def parts(n, s, e):
             cell = self.text.get(f"{n}.{s + 1}", f"{n}.{e}")

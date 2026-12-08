@@ -12,11 +12,11 @@ import tkinter as tk
 from . import theme, vamd
 from .document import (ALIGN_MARKS, BLANK, BULLET, BULLET_MARK, CELL_ALIGN_RE, CENTER_MARK, DISTRIBUTE_CLOSE_RE, DISTRIBUTE_OPEN,
                        HEADING, HEADING_BUTTON_MARK, HEADING_MARK_RE,
-                       LEFT_INDENT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK, SECTION_BREAK,
+                       LEFT_INDENT_MARK, LEFT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK, SECTION_BREAK,
                        TABLE, TOC, area_of,
-                       cell_separators, image_mark, has_inline_marks, inline_mark_spans, is_line_mark, is_table_line, lead_mark_len,
-                       leading_wrap,
-                       move_wraps_after_marks, parse, remove_bold, split_inline, split_lead_marks)
+                       cell_separators, image_mark, has_inline_marks, inline_mark_spans, is_line_mark, is_list_like,
+                       is_table_line, lead_mark_len, leading_wrap,
+                       move_wraps_after_marks, parse, remove_bold, split_inline, split_lead_marks, split_leading_space)
 from .current_line import CurrentLineMixin
 from .find_dialog import FindDialog
 from .highlight_pen import PenMixin
@@ -485,12 +485,15 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         （->N は残す）。
 
         対象の行がすべて既にその記号なら、記号を外して標準（左）に戻す（同じボタンをもう一度押すと解除）。
-        表の行では、［中央］［右］は、カーソルのあるセル（選んでいれば、選んだ範囲にかかるセル）の先頭の配置の記号を
-        付け外しする。区切りの行（2行目）のセルでは、その列の配置（:--- の : の付け方）を変える（2026-10-24 班長指示）。
+        表の行では、［左］［中央］［右］は、カーソルのあるセル（選んでいれば、選んだ範囲にかかるセル）の先頭の配置の記号を
+        付け外しする。区切りの行（2行目）のセルでは、その列の配置（:--- の : の付け方）を変える（2026-10-24 班長指示。
+        ［左］は 2026-12-07 班長指示）。
+        ［左］（:-- 。->0 と同じ）は、見出し・箇条書き・段落番号の行には付けない（付けても何もしない。［インデント］と同じ）。
         """
-        cells = self._table_cells() if mark in (CENTER_MARK, RIGHT_MARK) else []
+        cell_marks = (LEFT_MARK, CENTER_MARK, RIGHT_MARK)
+        cells = self._table_cells() if mark in cell_marks else []
         # 区切りの行の列の配置は、カーソル（選んだ範囲）が区切りの行の中だけにあるときに変える
-        columns = self._table_cells(separator=True) if mark in (CENTER_MARK, RIGHT_MARK) and not cells else []
+        columns = self._table_cells(separator=True) if mark in cell_marks and not cells else []
         first, last = self._line_range()
         # 字のない行は、選んだ行がすべて字のない行のときだけ記号を付け、カーソルを行末に置く（［見出し］などと同じ。
         # 字のある行と一緒に選んだ字のない行〔1行の空き〕には付けない。2026-10-28 班長指示）
@@ -500,7 +503,10 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             line = self.text.get(f"{n}.0", f"{n}.end")
             if _structural_line(line) or (not blank and not line.strip(" 　\t")):
                 continue
-            rows.append((n, line, move_wraps_after_marks(line)))
+            norm = move_wraps_after_marks(line)
+            if mark == LEFT_MARK and is_list_like(split_leading_space(split_lead_marks(norm).rest)[0]):
+                continue
+            rows.append((n, line, norm))
         if not rows and not cells and not columns:
             return
 

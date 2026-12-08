@@ -44,3 +44,35 @@ def test_indent_paragraph_is_not_converted():
     assert [p.kind for p in paras] == [HEADING, "body", "body", "body", HEADING]
     assert paras[1].text == "# 見出しにしない" and paras[3].text == "1. 番号にしない" and paras[3].left_indent == 2
     assert paras[4].number.startswith("第２")
+
+
+def test_left_mark_is_same_as_left_indent_zero():
+    """［左］（:-- ）は ->0 と同じ：見出しの段の自動のインデントの中でも、本文の左端から書き出す（2026-12-07 班長指示）。
+    見出し・箇条書き・段落番号の行では何もしない（見出しなどのまま）。"""
+    paras, x = lines_of(["# 見出し", "本文。", ":-- " + LONG, ":-- 　" + LONG, "->0 " + LONG, "次の本文。"])
+    assert [p.left_indent for p in paras] == [None, None, 0, 0, 0, None]
+    assert x[2] == x[4] and all(v == 0 for v in x[2])
+    assert x[3][0] == 1 and all(v == 0 for v in x[3][1:])          # 記号の後ろの全角空白は1行目の字下げ
+    assert x[1] == x[5] == [2]
+    paras = parse(["# 第一", ":-- ## 第二", ":-- - 項目", ":-- 1. 番号"], DT)
+    assert [p.kind for p in paras] == [HEADING, HEADING, "bullet", "number"]
+    assert [p.left_indent for p in paras] == [None] * 4
+
+
+def test_right_with_indent_is_distance_from_right_margin():
+    """右揃え（--: ）と ->N を一緒に使うと、N は右の余白からの字数（印鑑の分を空けるなど。2026-12-07 班長指示）。
+    折り返す長い段落も、右インデントの内側で組む。->N のない右揃え、ほかの配置の ->N は変わらない。"""
+    ts = Typesetter(DT)
+    paras = parse(["# 見出し", "--: ->3 代理人弁護士　甲野太郎", "--: 以上", "--: ->2 " + LONG, ":-: ->4 中央。"], DT)
+    lines = ts.layout(paras)
+
+    def right_ends(pi):
+        return [round((max(g.x + ts.advance(g.ch) for g in ln.glyphs)) / ts.pitch, 3)
+                for ln in lines if ln.para_index == pi]
+    full = round(ts.text_w / ts.pitch, 3)
+    assert right_ends(1) == [full - 3]
+    assert right_ends(2) == [full]
+    ends = right_ends(3)
+    assert len(ends) > 1 and all(v <= full - 2 + 0.001 for v in ends) and ends[-1] == full - 2
+    assert ts.indents(paras[3]) == (0.0, 0.0, 2 * ts.pitch)
+    assert ts.indents(paras[4])[0] == 4 * ts.pitch and ts.indents(paras[4])[2] == 0.0

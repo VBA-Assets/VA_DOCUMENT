@@ -15,6 +15,11 @@
   後ろに半角空白があるときだけ記号とする（行末なら空白はなくてよい）。
 ・配置の記号：行頭の `:=: `（表題）、`:-: `（中央）、`--: `（右）、`:-- `（左）。コロンのある側に寄せる（表の区切りの行と
   同じ）。`=` は表の2重線と同じく「強い」意味で、表題に使う。
+  `:-- `（左）は、`->0 ` と同じに扱う（本文の左端から書き出し、見出しの段に合わせた自動のインデントを付けない。画像も
+  本文の左端に置く。2026-12-07 班長指示。それまでは記号のない行と同じに扱っていた）。見出し・箇条書き・段落番号の行では
+  何もしない（見出しなどのまま）。
+  `--: ` と `->N` を一緒に書くと（`--: ->3 以上`）、N は右の余白からの字数（右インデント）になる（印鑑の分を空けるなど。
+  2026-12-07 班長指示。それまでは、左インデントとして読んでいた）。
 ・字下げ：行頭（行頭の記号の後ろでもよい）の空白を、1行目の字下げ（Word の「最初の行のみ1字下げ」。全角1つで1字、
   半角1つで半字）として読む（VA公用文 ReplaceSpaceWithIndent と同じ。PDF には空白の字ではなく段落の字下げとして組む）。
   効くのは、見出し・本文として整えない段落（最初の見出しより前、右揃えの段落の後、->N の段落、ヘッダー・フッター）だけ。
@@ -87,7 +92,7 @@ JUSTIFY, CENTER, RIGHT, TITLE = "justify", "center", "right", "title"
 
 # 行頭の記号は、後ろの半角の空白までを記号とする（行末なら空白はなくてよい。lead_mark_len）
 ALIGN_MARKS = {":=: ": TITLE, ":-: ": CENTER, "--: ": RIGHT, ":-- ": JUSTIFY}    # 行頭の配置の記号
-TITLE_MARK, CENTER_MARK, RIGHT_MARK = ":=: ", ":-: ", "--: "
+TITLE_MARK, CENTER_MARK, RIGHT_MARK, LEFT_MARK = ":=: ", ":-: ", "--: ", ":-- "
 # ->2（左インデントの字数）。マークダウンの記号と同じく、半角の矢印・数字だけを記号とする（後ろに半角空白。行末なら
 # 空白はなくてよい。2026-10-28 班長決定）
 LEFT_INDENT_RE = re.compile(r"->([0-9]{1,2})(?: |$)")
@@ -331,7 +336,7 @@ class Para:
     number_index: int = 0   # 段落番号の通し番号（1 から）
     align: str = JUSTIFY
     first_indent: float = 0.0  # 行頭の空白から変換した、書き出しのインデント（字）
-    left_indent: int = None    # ->N の左インデント（字）。None なら自動（見出しの段に合わせる）
+    left_indent: int = None    # ->N の左インデント（字。:-- は 0。右揃えの段落では右インデント）。None なら自動（見出しの段に合わせる）
     table: object = None       # 表のとき Table
     follows: object = None     # 表の左端をそろえる直前の段落（箇条書き・段落番号・->N。Para）。なければ None
     # 元の行（parse に渡した行の番号）と、本文の1字目がその行の何字目か（確認表示とエディターの連動に使う）。
@@ -496,6 +501,11 @@ def parse_table(lines):
     return table
 
 
+def is_list_like(rest):
+    """行頭の記号の後ろ（字下げの空白を除いたもの）が、見出し・箇条書き・段落番号の記号で始まるか。"""
+    return bool(HEADING_MARK_RE.match(rest) or LIST_MARK_RE.match(rest))
+
+
 def left_indent_of(mark):
     """->N の記号（split_lead_marks が返す形）から字数を返す。"""
     return int(mark.strip()[2:])
@@ -614,6 +624,8 @@ def parse(lines, dt):
         area = area_of(lead.area)
         line, more = split_leading_space(line)      # 記号・太字の記号の後ろの空白も字下げ（`->2 　本文`。2026-10-28）
         indent += more
+        if lead.align == LEFT_MARK and left_indent is None and (stopped or area or not is_list_like(line)):
+            left_indent = 0     # :-- は ->0 と同じ（見出し・箇条書き・段落番号の行では何もしない。2026-12-07 班長指示）
         m_image = None if area else IMAGE_RE.fullmatch(line.rstrip())
         if m_image:
             # 画像：見出しの番号・「最初の見出しを過ぎたか」「右揃えの段落を過ぎたか」は変えない

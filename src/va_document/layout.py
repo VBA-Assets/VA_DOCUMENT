@@ -200,9 +200,12 @@ class Typesetter(BlockMixin):
             ind = dt.title_indent * self.pitch
             return ind, 0.0, ind
         if p.left_indent is not None:
-            # ->N：指定した字数の左インデント（自動調節の対象外。1行目は行頭の空白の分だけ下げる）
-            left = min(p.left_indent, self.dt.chars_lines[0] - 1) * self.pitch
-            return left, p.first_indent * self.pitch, 0.0
+            # ->N：指定した字数の左インデント（自動調節の対象外。1行目は行頭の空白の分だけ下げる）。:-- は ->0。
+            # 右揃え（--: ->N）では、右の余白からの字数（右インデント。印鑑の分を空けるなど。2026-12-07 班長指示）
+            n = min(p.left_indent, self.dt.chars_lines[0] - 1) * self.pitch
+            if p.align == RIGHT:
+                return 0.0, p.first_indent * self.pitch, n
+            return n, p.first_indent * self.pitch, 0.0
         if p.kind == HEADING:
             x = p.level - 1
             add = dt.left_add * (p.level - self.first_level)

@@ -712,7 +712,8 @@ def _render(it):
             spaces = _spaces(max(0.0, b.first if len(b.rows) == 1 else b.first + b.indent))
     if not left and _misread(body):
         # 字のまま組むために、左インデントの記号を付ける（->N の段落は、見出し・箇条書きなどにしない）
-        left = f"->{max(0, round(b.indent))} "
+        # 右揃えの段落の ->N は右インデントになるので（2026-12-07）、->0 にする
+        left = "->0 " if it.lead == "--: " else f"->{max(0, round(b.indent))} "
     return [it.lead + left + spaces + body]
 
 

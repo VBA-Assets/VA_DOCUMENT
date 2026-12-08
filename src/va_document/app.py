@@ -20,7 +20,7 @@ from tkinter import font as tkfont, messagebox, ttk
 from . import APP_NAME, __version__, config, diagnostics, ime, printing, theme, tooltip, vamd
 from .ai_ops import AiMixin
 from .doctypes import DOC_TYPES, PAGE_NUMBER_LABELS
-from .document import (BULLET_MARK, CENTER_MARK, FOOTER_MARK, HEADER_MARK, HEADING_BUTTON_MARK, NUMBER_MARK,
+from .document import (BULLET_MARK, CENTER_MARK, FOOTER_MARK, HEADER_MARK, HEADING_BUTTON_MARK, LEFT_MARK, NUMBER_MARK,
                        PAGE_BREAK_MARK, RIGHT_MARK, SECTION_BREAK_MARK, TITLE_MARK, TOC_MARK)
 from .dialogs import OptionsDialog
 from .editor_ops import EditorMixin
@@ -199,6 +199,7 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         key("p", self.on_print)
         key("f", lambda: self.on_find(False))
         key("h", lambda: self.on_find(True), mac=False)
+        key("l", lambda: self.on_align(LEFT_MARK))      # ［左］（Word と同じ Ctrl+L。2026-12-07）
         key("e", lambda: self.on_align(CENTER_MARK))
         key("r", lambda: self.on_align(RIGHT_MARK))
         key("b", self.on_bold)
@@ -358,7 +359,7 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         # 「書式」の組にする（2026-10-25 班長指示で1つの「書式」の組から分け、2026-10-27 班長指示で［見出し］［箇条書き］
         # ［段落番号］を「スタイル」から「書式」の左端の列に移した）。組の名前は、見出しなどを移した後の中身に合わせて、
         # 「スタイル」から Word のタブの名前の「レイアウト」に改めた（行番号・余白などのページ設定がある。挿入・表示と
-        # 同じくタブの名前を使う。2026-10-27 班長決定）。選択欄の左端をそろえる。［左］は置かない。
+        # 同じくタブの名前を使う。2026-10-27 班長決定）。選択欄の左端をそろえる。［左］は 2026-12-07 班長指示で置いた。
         # 同じボタンをもう一度押すと解除する（2026-10-23・24 班長指示）
         g = rb.group("レイアウト")
         frame, (self.doc_type_box, self.page_number_box) = labeled_rows(g.body, [
@@ -382,22 +383,27 @@ class MainWindow(EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin,
         g.block(frame)
         self.doc_type_box.bind("<<ComboboxSelected>>", self.on_settings_changed)
         self.page_number_box.bind("<<ComboboxSelected>>", self.on_settings_changed)
-        # 「書式」の組：左端の列に［見出し］［箇条書き］［段落番号］を上から順に置き（見出しは ## で付け、レベルは
-        # エディターで # の数を直す。2026-10-25 班長指示。2026-10-27 に「スタイル」〔今の「レイアウト」〕から移した）、その右の列に
-        # ［太字］［傍点］［均等割付］を上から順に置き（2026-10-24 班長指示）、その右に配置のボタン
+        # 「書式」の組：左端の列に［見出し］［箇条書き］［段落番号］［インデント］を上から順に置き（見出しは ## で付け、レベルは
+        # エディターで # の数を直す。2026-10-25 班長指示。2026-10-27 に「スタイル」〔今の「レイアウト」〕から移した。
+        # ［インデント］は、2026-12-07 班長指示で、配置のボタンの右の列の一番上から［段落番号］の下に移した。［見出し］を
+        # 大きくしたときは［箇条書き］〜［インデント］で1列、小さいときは［インデント］だけの列になる。ribbon.break_column）、
+        # その右の列に［太字］［傍点］［均等割付］を上から順に置き（2026-10-24 班長指示）、その右に配置のボタン
+        # ［左］［中央］［右］（［左］は 2026-12-07 班長指示で足した。見出しの段に合わせた自動のインデントの中でも左端に
+        # 寄せたいときのため。->0 と同じ。それまでは「標準が左なので要らない」として置かなかった）
         g = rb.group("書式")
         for label, mark in (("見出し", HEADING_BUTTON_MARK), ("箇条書き", BULLET_MARK), ("段落番号", NUMBER_MARK)):
             g.small(label, lambda m=mark: self.on_paragraph_kind(m), grow=label == "見出し")
+        g.small("インデント", self.on_indent)
+        g.break_column()
         g.small("太字", self.on_bold)
         g.small("傍点", self.on_dots)
         g.small("均等割付", self.on_distribute)
-        for label, mark in (("表題", TITLE_MARK), ("中央", CENTER_MARK), ("右", RIGHT_MARK)):
+        for label, mark in (("左", LEFT_MARK), ("中央", CENTER_MARK), ("右", RIGHT_MARK)):
             g.small(label, lambda m=mark: self.on_align(m))
-        # ［インデント］は配置のボタンの右の列の一番上に置く（2026-10-24 班長指示で［字下げ］の下に置いていたが、
-        # 2026-10-28 班長決定で［字下げ］をなくした。字下げは行頭の全角空白で書く）
-        g.small("インデント", self.on_indent)
+        # ［表題］は配置のボタンの右の列の一番上に置く（2026-12-07 班長指示で［左］の場所から移した）
+        g.small("表題", lambda: self.on_align(TITLE_MARK))
         # ［ヘッダー］は、選んだ行の行頭に [HEADER] を付け外しする。配置のボタンと同じく行頭の記号を付け外しするので、
-        # ［インデント］の下に置く（2026-10-25 班長指示）。［フッター］は［ヘッダー］の下に置き、行頭に [FOOTER] を付け外し
+        # ［表題］の下に置く（2026-10-25 班長指示。2026-12-07 までは［インデント］の下）。［フッター］は［ヘッダー］の下に置き、行頭に [FOOTER] を付け外し
         # する（2026-10-25 にはボタンを置かず手で書くとしたが、2026-11-03 班長指示で足した）
         g.small("ヘッダー", lambda: self.on_area(HEADER_MARK))
         g.small("フッター", lambda: self.on_area(FOOTER_MARK))

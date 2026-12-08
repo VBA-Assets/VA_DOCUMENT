@@ -265,17 +265,24 @@ class BlockMixin:
     # ---------- 画像（[IMAGE 1]{30}。2026-10-29 班長決定。検討_画像の挿入.md の7） ----------
 
     def image_left(self, p):
-        """画像を置ける範囲の左端（本文の左端から）。->N があればその字数、なければ本文の左インデント。"""
+        """画像を置ける範囲の左端（本文の左端から）。->N があればその字数（:-- は 0）、なければ本文の左インデント。
+        右に置く画像（--: ->N）の N は右インデントなので、左端は 0。"""
         if p.left_indent is not None:
-            return min(p.left_indent, self.dt.chars_lines[0] - 1) * self.pitch
+            return 0.0 if p.align == RIGHT else min(p.left_indent, self.dt.chars_lines[0] - 1) * self.pitch
         return self.body_left(p)
+
+    def image_right(self, p):
+        """画像を置ける範囲の右インデント（右に置く画像の --: ->N の N 字。それ以外は 0。2026-12-07 班長指示）。"""
+        if p.align == RIGHT and p.left_indent is not None:
+            return min(p.left_indent, self.dt.chars_lines[0] - 1) * self.pitch
+        return 0.0
 
     def image_size(self, p):
         """(置ける範囲の左端, 幅, 高さ, データがないか)。幅は字数×字送り（置ける幅を超えるときと、字数を省いたときは
         置ける幅）、高さは縦横の比から。1ページの本文の高さを超えるときは、比を保ったまま縮める。"""
         number, chars = p.image
         left = self.image_left(p)
-        avail = self.text_w - left
+        avail = self.text_w - left - self.image_right(p)
         w = avail if chars is None else min(chars * self.pitch, avail)
         size = self.image_sizes.get(number)
         ratio = size[1] / size[0] if size and size[0] else MISSING_RATIO
@@ -305,9 +312,10 @@ class BlockMixin:
             start = row + lines_page - row % lines_page
         n_rows = self.image_rows(h)
         gap = WRAP_GAP * self.pitch
-        wrap = p.align == RIGHT and self.text_w - w - gap - left >= WRAP_MIN * self.pitch - 0.01
+        right = self.image_right(p)
+        wrap = p.align == RIGHT and self.text_w - right - w - gap - left >= WRAP_MIN * self.pitch - 0.01
         if p.align == RIGHT:
-            x = self.text_w - w
+            x = self.text_w - right - w
         elif p.align in (CENTER, TITLE):
             x = left + (self.text_w - left - w) / 2
         else:
@@ -315,7 +323,7 @@ class BlockMixin:
         y = self.margin_top + (start % lines_page) * self.line_pitch
         self.images.append(ImagePiece(start // lines_page + 1, x, y, w, h, p.image[0], para_index, missing, wrap))
         if wrap:
-            self._wrap = (start, start + n_rows, w + gap)
+            self._wrap = (start, start + n_rows, right + w + gap)
             return row
         return start + n_rows
 

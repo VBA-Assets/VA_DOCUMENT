@@ -15,7 +15,8 @@
   あるときだけ、大きいボタンにする（2026-10-30 班長指示。［表］［画像］は 2026-11-03 班長指示）。狭くなったら、組を折り返す前に、まずボタンを小さくする（同日の班長指示。
   できるだけ折り返さない）。大きくすると、そのボタンの列を分け、同じ列のほかのボタンは小さいまま
   残す。大きくしたボタンの下に残ったボタンは、次の列に入りきれば、その上に積む（2026-11-14 までの［閉じる］［オプション］。
-  ［オプション］はメニューバーに移した）。入りきらなければ（［閉じる］、［箇条書き］［段落番号］）、残ったボタンだけで1列にし、
+  ［オプション］はメニューバーに移した。2026-12-07 からの［箇条書き］［段落番号］の下の［インデント］）。入りきらなければ
+  （［閉じる］）、残ったボタンだけで1列にし、
   右の列の並びは変えない。入りきるかは、組ごとに大小の両方の幅を一度だけ測っておいて決める（大きくしたら
   入らなくなって小さく戻す、を繰り返さないため）。
 """
@@ -47,6 +48,7 @@ class RibbonGroup(ttk.Frame):
         self._grown = {}          # grow のボタン → {大きいか: (スタイル, アイコンの指定)}
         self.expanded = False     # grow のボタンを大きくしているか
         self.widths = None        # {大きいか: 組の幅}。ボタンを足したら測り直す（Ribbon.reflow）
+        self._small_height = None  # 小さいボタンの高さ（大きいボタンのある組の行の高さ。_place）
 
     def _images(self, text, icon, large):
         """ボタンのアイコンの指定。icon を省けば、ボタンの字（改行を除く）から BUTTON_ICONS で引く。"""
@@ -83,6 +85,12 @@ class RibbonGroup(ttk.Frame):
         """部品（選択欄の並びなど）を、新しい列の上から置く。"""
         self._add("block", widget)
 
+    def break_column(self):
+        """次の小さいボタンを、新しい列の上から置く（列が ROWS 個に満たなくても）。「書式」の組の［見出し］［箇条書き］
+        ［段落番号］［インデント］は、［見出し］を大きくしたときに［箇条書き］〜［インデント］で1列になり、小さいときは
+        ［インデント］だけの列になる。どちらでも、次の［太字］からは新しい列にする（2026-12-07 班長指示）。"""
+        self._items.append(("break", None, False))
+
     def _add(self, kind, widget, grow=False):
         self._items.append((kind, widget, grow))
         self.widths = None
@@ -99,7 +107,9 @@ class RibbonGroup(ttk.Frame):
         """小さいボタンだけのときの列：[("small", [(部品, grow)]) か (種類, 部品)]。"""
         columns, current = [], None
         for kind, widget, grow in self._items:
-            if kind == "small":
+            if kind == "break":
+                current = None
+            elif kind == "small":
                 if current is None or len(current) >= ROWS:
                     current = []
                     columns.append(("small", current))
@@ -155,6 +165,22 @@ class RibbonGroup(ttk.Frame):
                     stack(rest)
         if carry:
             stack(carry)
+        # 大きいボタンのある組は、行の高さを小さいボタンの高さにそろえる。大きいボタンは3行に伸ばして置くので、行が
+        # 低い組（［閉じる］だけの列がある「ファイル」）では大きいボタンが低くなり、アイコンと字が上下の中央に置かれる
+        # ため、［開く］［保存］が［見出し］［表］［画像］より上に出ていた（2026-12-07 班長指摘）。大きいボタンのない
+        # 組（チェックを積んだ「表示」など）の行は変えない。高さは、小さいボタンを1つ作って測る（小さいボタンのない
+        # 組でもそろうように。シリーズのほかのツールも同じ日に同じ形に直した）
+        height = 0
+        if any(str(w.cget("style")) == f"{self.prefix}Large.TButton"
+               for _, w, _ in self._items if isinstance(w, ttk.Button)):
+            if self._small_height is None:
+                probe = ttk.Button(self.body, text="字", style=f"{self.prefix}.TButton",
+                                   **self._images("字", "save", False))
+                self._small_height = probe.winfo_reqheight()
+                probe.destroy()
+            height = self._small_height
+        for row in range(ROWS):
+            self.body.rowconfigure(row, minsize=height)
 
 
 class Ribbon(ttk.Frame):

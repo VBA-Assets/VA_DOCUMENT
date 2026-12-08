@@ -320,3 +320,19 @@ def test_naiyou_reports_image_after_chars_and_lines():
     lines = ts.layout(parse(["本文。", "[IMAGE 1]{10}"], dt))
     problem = naiyou.check(ts, lines)
     assert problem.kind == "image" and "画像" in problem.message()
+
+
+def test_left_mark_and_right_indent_for_images():
+    """［左］（:-- ）の画像は、見出しの段の本文の左インデントの中でも本文の左端に置く。右の画像の ->N は、右の余白からの
+    字数（2026-12-07 班長指示）。回り込む本文は、画像の左で折り返す。"""
+    ts, _, _ = typeset(["# 見出し", "[IMAGE 1]{10}", ":-- [IMAGE 2]{10}"])
+    a, b = ts.images
+    assert a.x > 0 and b.x == 0
+    ts, lines, _ = typeset(["--: ->3 [IMAGE 1]{12}", BODY * 3])
+    im = ts.images[0]
+    assert im.x == pytest.approx(ts.text_w - 3 * ts.pitch - im.w) and im.wrap
+    limit = im.x - WRAP_GAP * ts.pitch
+    zone = -(-(im.h - 0.01) // ts.line_pitch)
+    for ln in lines:
+        if ln.row < zone:
+            assert max(g.x + ts.advance(g.ch) for g in ln.glyphs) <= limit + ts.pitch + 0.01

@@ -39,6 +39,7 @@ from .document import (BODY, BULLET, CENTER, HEADING, NUMBER, RIGHT, TABLE, TITL
 HIDDEN_TAG = "view_hidden"          # 隠す記号（elide）
 CENTER_TAG, RIGHT_TAG = "view_center", "view_right"
 _MARGIN_TAG = "view_margin_{}_{}"   # 左の余白（1行目, 2行目から。画素）
+_RMARGIN_TAG = "view_rmargin_{}"    # 右揃えの行の右の余白（--: ->N。画素）
 _TEXT_KINDS = (BODY, HEADING, BULLET, NUMBER)
 
 
@@ -144,9 +145,21 @@ class MarksViewMixin:
             v.tags.append(CENTER_TAG)
         elif p.align == RIGHT:
             v.tags.append(RIGHT_TAG)
+            if laid is not None and ts is not None:
+                self._add_right_margin(v, ts.indents(laid[0])[2], ts)
         elif laid is not None and ts is not None:
             self._set_margin_and_number(v, *laid, ts)
         return v
+
+    def _add_right_margin(self, v, right, ts):
+        """右揃えの行の右インデント（--: ->N。ポイント）を、エディターの右の余白にする（2026-12-07）。"""
+        px = round(right / ts.pitch * self._char_px())
+        if px > 0:
+            name = _RMARGIN_TAG.format(px)
+            if name not in self._margin_tags:
+                self.text.tag_configure(name, rmargin=px)
+                self._margin_tags.add(name)
+            v.tags.append(name)
 
     def _image_view(self, p, line, laid, ts):
         """画像の行（[IMAGE 1]{30}）の見せ方。記号は隠さず（行の働きそのものを示すので）、PDF で画像を置く所に合わせて
@@ -158,6 +171,8 @@ class MarksViewMixin:
             v.tags.append(CENTER_TAG)
         elif p.align == RIGHT:
             v.tags.append(RIGHT_TAG)
+            if laid is not None and ts is not None:
+                self._add_right_margin(v, ts.image_right(laid[0]), ts)
         elif laid is not None and ts is not None:
             left = round(ts.image_left(laid[0]) / ts.pitch * self._char_px())
             if left > 0:

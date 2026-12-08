@@ -12,7 +12,7 @@ from tkinter import messagebox  # noqa: E402
 
 from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, preview, theme, vamd  # noqa: E402
 from va_document.document import (BULLET_MARK, CENTER_MARK, HEADING_BUTTON_MARK, PAGE_BREAK_MARK,  # noqa: E402
-                                  RIGHT_MARK)
+                                  LEFT_MARK, RIGHT_MARK)
 from va_document.pdfwriter import read_id  # noqa: E402
 from va_document.current_line import CURRENT_LINE_TAG, CURRENT_LINE_WATCH_MS  # noqa: E402
 
@@ -645,8 +645,13 @@ def test_ribbon_groups_and_reflow(window):
     for text in ("見出し", "箇条書き", "段落番号", "太字", "傍点", "均等割付", "表題"):
         assert found[text].master is _group(window, "書式").body, text
     cells = {t: (int(found[t].grid_info()["column"]), int(found[t].grid_info()["row"]))
-             for t in ("見出し", "箇条書き", "段落番号", "太字", "傍点", "均等割付")}
-    assert cells == {"見出し": (0, 0), "箇条書き": (0, 1), "段落番号": (0, 2), "太字": (1, 0), "傍点": (1, 1), "均等割付": (1, 2)}
+             for t in ("見出し", "箇条書き", "段落番号", "インデント", "太字", "傍点", "均等割付", "左", "中央", "右",
+                       "表題", "ヘッダー", "フッター")}
+    # ［インデント］は［段落番号］の下（小さいボタンのときは、列に入らないので1つで1列）、［左］は［表題］のあった場所、
+    # ［表題］は［インデント］のあった場所（2026-12-07 班長指示）
+    assert cells == {"見出し": (0, 0), "箇条書き": (0, 1), "段落番号": (0, 2), "インデント": (1, 0),
+                     "太字": (2, 0), "傍点": (2, 1), "均等割付": (2, 2), "左": (3, 0), "中央": (3, 1), "右": (3, 2),
+                     "表題": (4, 0), "ヘッダー": (4, 1), "フッター": (4, 2)}
     rb.reflow(10 ** 6)
     window.update_idletasks()
     full = sum(g.widths[False] for g in rb.groups)        # ボタンを小さくしたときの幅
@@ -673,9 +678,15 @@ def test_ribbon_groups_and_reflow(window):
 def test_ribbon_grows_open_save_heading_when_room(window):
     """［開く］［保存］［見出し］は、リボンが1段に入りきる幅があれば大きいボタンにし、狭くなったら、組を折り返す前に
     小さくする（2026-10-30 班長指示）。下に残った［閉じる］は、1つで1列にする（右の列の［オプション］は、2026-11-14 の班長指示で
-    メニューバーの「ファイル」に移した）。［見出し］の下に残った［箇条書き］［段落番号］は右の列に入らないので2つで1列にし、
-    ［太字］などの列は変えない。"""
+    メニューバーの「ファイル」に移した）。［見出し］の下に残った［箇条書き］［段落番号］は、その下の［インデント］と1列にし
+    （2026-12-07 班長指示で［インデント］を［段落番号］の下に移した）、［太字］などの列は変えない。"""
     rb = window.ribbon
+    # 窓の幅を既定（1500）にしてから測る。前の試験の 1200 では、小さいボタンでも1段に入らない（2026-12-07 に［左］を
+    # 足し、［インデント］が1つで1列になったため。1段に入らないと、大きくした後の Configure で小さく戻る）。隠した窓では
+    # 大きさが変わらないので、出してから変える（ほかの試験と同じ）
+    window.deiconify()
+    window.geometry("1500x900")
+    window.update()
     found = {str(b.cget("text")): b for b in _all_buttons(rb)}
     grown = [found[t] for t in ("開く", "保存", "見出し", "表", "画像")]     # ［表］［画像］は 2026-11-03 班長指示
     rb.reflow(10 ** 6)
@@ -696,10 +707,17 @@ def test_ribbon_grows_open_save_heading_when_room(window):
         window.icons.image("person_lock", size=round(32 * window.icons.scale), large=True))
     assert str(found["閉じる"].cget("style")) == "Ribbon.TButton"
     cells = {t: (int(found[t].grid_info()["column"]), int(found[t].grid_info()["row"]))
-             for t in ("開く", "保存", "閉じる", "見出し", "箇条書き", "段落番号", "太字", "均等割付")}
+             for t in ("開く", "保存", "閉じる", "見出し", "箇条書き", "段落番号", "インデント", "太字", "均等割付",
+                       "左", "右", "表題", "フッター")}
     assert cells == {"開く": (0, 0), "保存": (1, 0), "閉じる": (2, 0),
-                     "見出し": (0, 0), "箇条書き": (1, 0), "段落番号": (1, 1), "太字": (2, 0), "均等割付": (2, 2)}
+                     "見出し": (0, 0), "箇条書き": (1, 0), "段落番号": (1, 1), "インデント": (1, 2), "太字": (2, 0),
+                     "均等割付": (2, 2), "左": (3, 0), "右": (3, 2), "表題": (4, 0), "フッター": (4, 2)}
     assert "オプション" not in found                      # リボンには置かない（メニューバーの「ファイル」。2026-11-14）
+    # 大きいボタンは、どの組でも同じ高さ・同じ上下の位置にする（「ファイル」の行は［閉じる］の1行だけなので、
+    # ［開く］［保存］が低く、アイコンと字が上に出ていた。2026-12-07 班長指摘）
+    window.update()
+    tops = {(b.winfo_rooty() - window.winfo_rooty(), b.winfo_height()) for b in grown}
+    assert len(tops) == 1, tops
     # 大きくすると入らないが、小さければ入る幅では、小さくして1段のまま（折り返さない）
     rb.reflow(large - 10)
     assert not rb.expanded and len(rb._layout) == 1
@@ -713,6 +731,7 @@ def test_ribbon_grows_open_save_heading_when_room(window):
     assert not rb.expanded and len(rb._layout) == 2
     rb.reflow(large + 10)
     assert rb.expanded and len(rb._layout) == 1
+    window.withdraw()
 
 
 @pytest.mark.skipif(app.os.name != "nt", reason="IME の書体は Windows だけ")
@@ -1535,6 +1554,32 @@ def test_align_skips_blank_lines_and_keeps_selection(window):
     assert window.raw_text().split("\n")[0] == "**準備書面**"
 
 
+def test_left_button(window):
+    """［左］（Ctrl+L）：行頭に :-- を付け、もう一度で外す（ほかの配置の記号とは付け替える。->N は残す）。見出し・箇条書き・
+    段落番号の行には付けない。表のセルでは、セルの先頭の :-- を付け外しし、区切りの行では列を :--- にする（2026-12-07
+    班長指示）。"""
+    window._load_text("# 認否\n主張は争う。\n--: ->2 以上\n- 項目\n")
+    window.text.tag_add("sel", "1.0", "4.end")
+    window.on_align(LEFT_MARK)
+    assert _lines(window, 1, 4) == ["# 認否", ":-- 主張は争う。", ":-- ->2 以上", "- 項目"]
+    window.on_align(LEFT_MARK)
+    assert _lines(window, 1, 4) == ["# 認否", "主張は争う。", "->2 以上", "- 項目"]
+    window.text.tag_remove("sel", "1.0", "end")
+    _focus_editor(window)
+    window.text.mark_set("insert", "2.0")
+    window.text.event_generate("<Control-Key-l>")
+    assert _lines(window, 2, 2) == [":-- 主張は争う。"]
+    window._load_text("| 科目 | 金額 |\n|---|--:|\n| 参加費 | 500 |\n")
+    window.text.mark_set("insert", "3.12")
+    window.on_align(LEFT_MARK)
+    assert _lines(window, 3, 3) == ["| 参加費 | :-- 500 |"]
+    window.on_align(LEFT_MARK)
+    assert _lines(window, 3, 3) == ["| 参加費 | 500 |"]
+    window.text.mark_set("insert", "2.8")
+    window.on_align(LEFT_MARK)
+    assert _lines(window, 2, 2) == ["|---|:--|"]
+
+
 def test_bold_heading_keeps_selection(window):
     """見出しの字をすべて選んで［太字］を押すと、見出しの字を選んだままにする（続けて押すと外す。2026-10-28 班長指示）。"""
     window._load_text("# 請求の原因\n# 結論\n")
@@ -2072,9 +2117,10 @@ def test_header_footer_buttons(window):
     """［ヘッダー］［フッター］：選んだ行の行頭に [HEADER] [FOOTER] を付け、もう一度で外す（もう片方とは付け替える）。
     配置の記号は残す。見出しの行には付けない。記号は青い字で示し、確認表示ではヘッダー・フッターに組む（2026-10-25
     班長指示。［フッター］は 2026-11-03 班長指示で足した）。"""
-    # ［ヘッダー］は「書式」の組の［インデント］の下、［フッター］はその下（2026-10-25・2026-11-03 班長指示）
+    # ［ヘッダー］は「書式」の組の［表題］の下（2026-12-07 までは［インデント］の下）、［フッター］はその下（2026-10-25・
+    # 2026-11-03 班長指示）
     found = {str(b.cget("text")): b for b in _all_buttons(window)}
-    head, foot, indent = found["ヘッダー"], found["フッター"], found["インデント"]
+    head, foot, indent = found["ヘッダー"], found["フッター"], found["表題"]
     assert head.master is foot.master is indent.master is _group(window, "書式").body
     assert head.grid_info()["column"] == foot.grid_info()["column"] == indent.grid_info()["column"]
     assert int(head.grid_info()["row"]) == int(indent.grid_info()["row"]) + 1
