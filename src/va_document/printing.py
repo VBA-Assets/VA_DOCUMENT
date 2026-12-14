@@ -1,13 +1,14 @@
 """印刷（Windows だけ。2026-10-23 班長決定：ツールの中で印刷する）。
 
-VA Document の「印刷」画面（dialogs.PrintDialog）でプリンター・部数・ページを選んでもらい（2026-10-24 班長決定。
+「印刷」画面（dialogs.PrintDialog）でプリンター・部数・ページを選んでもらい（2026-10-24 班長決定。
 Windows 11 の新しい印刷画面は、プレビューの欄に「このアプリは印刷プレビューをサポートしていません」と出て紛らわしいため、
 Windows の PrintDlgW をやめた。プリンターの細かい設定は［プロパティ］で、プリンターのドライバーの画面を開く）、組んだページ
 （確認表示と同じもの）をプリンターの解像度（最大 PRINT_MAX_DPI）の画像にして、実際のサイズで送る。
 ・字だけのページは灰色、画像のあるページはカラーにする（page_is_color。2026-10-30 班長決定。それまではすべて灰色で、写真も
   白黒で刷られた）。カラーのページは、灰色の3倍の大きさになるので、上から BAND_ROWS 行ずつに分けて送る（1ページを丸ごと
   画像にすると、600 dpi で約 100 MB になるため）。印刷の画面の印刷プレビューも、同じ規則で色を決める。
-・用紙は A4 にする（プリンターの既定が Letter などでも、字が切れないように）。
+・用紙は A4 にする（プリンターの既定が Letter などでも、字が切れないように）。用紙の向きは、ページごとに、ページの形に合わせる
+  （縦と横のシートの混ざる文書では、ページの間で切り替える。Ver500）。
 ・印刷できない用紙の縁の分（PHYSICALOFFSET）を差し引き、用紙の左上にページの左上を合わせる。
 ・印刷の文書の名前（待ち行列に出る名前。Microsoft Print to PDF では PDF の題名になる）は、呼ぶ側が決める（画面では PDF のファイル名）。
 外の部品（pywin32）は使わず、ctypes で Windows の関数を呼ぶ。ページを画像にするのは pdfpages（pypdfium2。Ver300 で
@@ -79,6 +80,8 @@ if os.name == "nt":
     DM_PAPERSIZE, DM_COPIES, DM_COLLATE, DMPAPER_A4 = 0x2, 0x100, 0x8000, 9
     # DEVMODEW の dmFields・dmPaperSize・dmCopies・dmCollate の位置（バイト）
     DEVMODE_FIELDS_OFFSET, DEVMODE_PAPERSIZE_OFFSET, DEVMODE_COPIES_OFFSET, DEVMODE_COLLATE_OFFSET = 72, 78, 86, 100
+    # 用紙の向き（dmOrientation の位置と値）
+    DM_ORIENTATION, DEVMODE_ORIENTATION_OFFSET, DMORIENT_PORTRAIT, DMORIENT_LANDSCAPE = 0x1, 76, 1, 2
     SRCCOPY, DIB_RGB_COLORS = 0x00CC0020, 0
 
 
@@ -145,16 +148,22 @@ def show_properties(hwnd, name, current=None):
     return out if ret == IDOK else None
 
 
-def make_dc(name, mode=None, copies=1):
-    """印刷の DC を作る。用紙は A4 にし（プリンターの既定が Letter などでも、字が切れないように）、部数を入れる。"""
-    buf = mode if mode is not None else devmode(name)
-    base = ctypes.addressof(buf)
+def _set_orientation(mode, landscape):
+    ctypes.c_int16.from_address(ctypes.addressof(mode) + DEVMODE_ORIENTATION_OFFSET).value = (
+        DMORIENT_LANDSCAPE if landscape else DMORIENT_PORTRAIT)
+
+
+def _make_dc(name, mode, copies, landscape):
+    """印刷の DC を作る。用紙は A4 にし（プリンターの既定が Letter などでも、字が切れないように）、向きと部数を入れる（mode を
+    書き換える）。"""
+    base = ctypes.addressof(mode)
     fields = ctypes.c_uint32.from_address(base + DEVMODE_FIELDS_OFFSET)
+    _set_orientation(mode, landscape)
     ctypes.c_int16.from_address(base + DEVMODE_PAPERSIZE_OFFSET).value = DMPAPER_A4
     ctypes.c_int16.from_address(base + DEVMODE_COPIES_OFFSET).value = max(1, int(copies))
     ctypes.c_int16.from_address(base + DEVMODE_COLLATE_OFFSET).value = 1     # 部単位で印刷する
-    fields.value |= DM_PAPERSIZE | DM_COPIES | DM_COLLATE
-    hdc = _gdi32.CreateDCW("WINSPOOL", name, None, buf)
+    fields.value |= DM_ORIENTATION | DM_PAPERSIZE | DM_COPIES | DM_COLLATE
+    hdc = _gdi32.CreateDCW("WINSPOOL", name, None, mode)
     if not hdc:
         raise PrintError(f"プリンター「{name}」を使えません。")
     return hdc
@@ -217,62 +226,69 @@ def _draw_color_page(hdc, doc, k, render_dpi, dpi_x, dpi_y, off_x, off_y):
         _stretch(hdc, pix, bmi, -off_x, y0 - off_y, dest_w, dest_h)
 
 
-def print_pdf(pdf_bytes, hdc, doc_name, pages=None, output=None, progress=None):
-    """PDF（バイト列）の pages（0 から。None なら全部）を、hdc のプリンターに実際のサイズで印刷する。
+def _caps(hdc):
+    """プリンターの (横の解像度, 縦の解像度, 印刷できない左の縁, 上の縁)。縁は、用紙の向きで変わる。"""
+    caps = tuple(_gdi32.GetDeviceCaps(hdc, k) for k in (LOGPIXELSX, LOGPIXELSY, PHYSICALOFFSETX, PHYSICALOFFSETY))
+    if min(caps[:2]) <= 0:
+        raise PrintError("プリンターの解像度を読めませんでした。")
+    return caps
+
+
+def print_pdf(pdf_bytes, printer, doc_name, mode=None, copies=1, pages=None, output=None, progress=None):
+    """PDF（バイト列）の pages（0 から。None なら全部）を、プリンター printer に実際のサイズで印刷する。mode は、プロパティで
+    直した設定（DEVMODE。None なら今の設定）。用紙の向きは、ページごとに、ページの形に合わせる。
 
     output はファイルに印刷するときの出力先（試験用）。progress(済んだ数, 全部の数) を呼ぶ。印刷したページ数を返す。
-    hdc は、この関数の中で消す。
     """
+    mode = mode if mode is not None else devmode(printer)
+    with PdfPages(pdf_bytes) as doc:
+        chosen = list(range(len(doc))) if pages is None else pages
+        wide = [w > h for w, h in (doc.size(k) for k in chosen)]        # ページごとの向き（横なら真）
+        hdc = _make_dc(printer, mode, copies, wide[0])
+        try:
+            return _print_pages(doc, hdc, doc_name, mode, list(zip(chosen, wide)), output, progress)
+        finally:
+            _gdi32.DeleteDC(hdc)
+
+
+def _print_pages(doc, hdc, doc_name, mode, pages, output, progress):
+    dpi_x, dpi_y, off_x, off_y = _caps(hdc)
+    render_dpi = min(PRINT_MAX_DPI, max(dpi_x, dpi_y))
+    di = DOCINFOW()
+    di.cbSize = ctypes.sizeof(DOCINFOW)
+    di.lpszDocName = doc_name
+    di.lpszOutput = output
+    if _gdi32.StartDocW(hdc, ctypes.byref(di)) <= 0:
+        raise PrintError("印刷を始められませんでした。")
+    bmi = BITMAPINFO_GRAY()
+    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+    bmi.bmiHeader.biPlanes, bmi.bmiHeader.biBitCount = 1, 8
+    for k in range(256):
+        bmi.bmiColors[k] = k | (k << 8) | (k << 16)
+    now = pages[0][1]
     try:
-        dpi_x = _gdi32.GetDeviceCaps(hdc, LOGPIXELSX)
-        dpi_y = _gdi32.GetDeviceCaps(hdc, LOGPIXELSY)
-        off_x = _gdi32.GetDeviceCaps(hdc, PHYSICALOFFSETX)
-        off_y = _gdi32.GetDeviceCaps(hdc, PHYSICALOFFSETY)
-        if dpi_x <= 0 or dpi_y <= 0:
-            raise PrintError("プリンターの解像度を読めませんでした。")
-        render_dpi = min(PRINT_MAX_DPI, max(dpi_x, dpi_y))
-        di = DOCINFOW()
-        di.cbSize = ctypes.sizeof(DOCINFOW)
-        di.lpszDocName = doc_name
-        di.lpszOutput = output
-        if _gdi32.StartDocW(hdc, ctypes.byref(di)) <= 0:
-            raise PrintError("印刷を始められませんでした。")
-        bmi = BITMAPINFO_GRAY()
-        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-        bmi.bmiHeader.biPlanes, bmi.bmiHeader.biBitCount = 1, 8
-        for k in range(256):
-            bmi.bmiColors[k] = k | (k << 8) | (k << 16)
-        done = 0
-        with PdfPages(pdf_bytes) as doc:
-            chosen = list(range(len(doc))) if pages is None else pages
-            try:
-                for k in chosen:
-                    if page_is_color(doc, k):
-                        if _gdi32.StartPage(hdc) <= 0:
-                            raise PrintError("ページを始められませんでした。")
-                        _draw_color_page(hdc, doc, k, render_dpi, dpi_x, dpi_y, off_x, off_y)
-                        if _gdi32.EndPage(hdc) <= 0:
-                            raise PrintError("ページを送れませんでした。")
-                        done += 1
-                        if progress:
-                            progress(done, len(chosen))
-                        continue
-                    pix = doc.render(k, render_dpi / 72, gray=True)
-                    page_w, page_h = doc.size(k)
-                    dest_w = round(page_w / 72 * dpi_x)
-                    dest_h = round(page_h / 72 * dpi_y)
-                    if _gdi32.StartPage(hdc) <= 0:
-                        raise PrintError("ページを始められませんでした。")
-                    _stretch(hdc, pix, bmi, -off_x, -off_y, dest_w, dest_h)
-                    if _gdi32.EndPage(hdc) <= 0:
-                        raise PrintError("ページを送れませんでした。")
-                    done += 1
-                    if progress:
-                        progress(done, len(chosen))
-            except Exception:
-                _gdi32.AbortDoc(hdc)
-                raise
-        _gdi32.EndDoc(hdc)
-        return done
-    finally:
-        _gdi32.DeleteDC(hdc)
+        for done, (k, landscape) in enumerate(pages, start=1):
+            if landscape != now:                        # 前のページと次のページの間で、用紙の向きを切り替える
+                _set_orientation(mode, landscape)
+                if not _gdi32.ResetDCW(hdc, mode):
+                    raise PrintError("用紙の向きを変えられませんでした。")
+                now = landscape
+                dpi_x, dpi_y, off_x, off_y = _caps(hdc)
+            color = page_is_color(doc, k)
+            pix = None if color else doc.render(k, render_dpi / 72, gray=True)
+            if _gdi32.StartPage(hdc) <= 0:
+                raise PrintError("ページを始められませんでした。")
+            if color:
+                _draw_color_page(hdc, doc, k, render_dpi, dpi_x, dpi_y, off_x, off_y)
+            else:
+                page_w, page_h = doc.size(k)
+                _stretch(hdc, pix, bmi, -off_x, -off_y, round(page_w / 72 * dpi_x), round(page_h / 72 * dpi_y))
+            if _gdi32.EndPage(hdc) <= 0:
+                raise PrintError("ページを送れませんでした。")
+            if progress:
+                progress(done, len(pages))
+    except Exception:
+        _gdi32.AbortDoc(hdc)
+        raise
+    _gdi32.EndDoc(hdc)
+    return len(pages)

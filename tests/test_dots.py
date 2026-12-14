@@ -25,7 +25,7 @@ def test_dots_with_lead_marks():
     """行全体を * で囲んでも、行頭の記号（配置・見出し・その行だけの記号）として読む（太字と同じ）。"""
     assert move_wraps_after_marks("*:=: 準備書面*") == ":=: *準備書面*"
     assert move_wraps_after_marks("*# 見出し*") == "# *見出し*"
-    assert line_mark("*<<<*") == (PAGE_BREAK, 0)
+    assert line_mark("*<<<*") == (PAGE_BREAK, 0, None)
     p = parse(["*:=: 準備書面*"], DT)[0]
     assert (p.align, p.text, p.dots) == (TITLE, "準備書面", {0, 1, 2, 3})
 

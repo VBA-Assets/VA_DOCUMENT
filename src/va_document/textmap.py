@@ -28,7 +28,7 @@ class LayoutMap:
         self.lines_of_para = defaultdict(list)
         for ln in lines:
             same = self.lines_of_para[ln.para_index]
-            # ヘッダー・フッターの段落は各ページに出るので、エディターから示すのはセクションの最初のページの行
+            # ヘッダー・フッターの段落は各ページに出るので、エディターから示すのは最初のページの行
             if not (ln.area and same and same[0].page != ln.page):
                 same.append(ln)
         self.pieces_of_para = defaultdict(list)

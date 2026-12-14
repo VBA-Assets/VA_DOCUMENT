@@ -20,6 +20,7 @@ FONT_SIZE_RANGE = (8, 20)       # オプションで選べるエディターの�
 LINE_SPACING_RANGE = (6, 15)    # 同じく行の間隔（ポイント。2026-10-26 班長決定。最低の 6 は、エディターのカーソルの上の ▼ を行の間に入れるためだった。▼ は 2026-11-27 に廃止したが、範囲は変えていない）
 # ナビゲーションの行の間隔（ポイント。一覧には ▼ を置かないので、0 まで狭められる。字の大きさはエディターと同じ範囲）
 NAV_LINE_SPACING_RANGE = (0, 15)
+ZOOM_CHOICES = (50, 75, 90, 100, 110, 125, 150, 175, 200)       # テーブルの表示の倍率（%）
 
 
 def config_path():
@@ -49,9 +50,10 @@ class AppConfig:
     preview_visible: bool = True    # プレビューを出すか（2026-11-24 班長指示）
     # 「仮名化する語」の一覧と「AI 連携」の組を出すか（2026-11-24 班長決定。仮名化する語がある文書では、これに関わらず出す）
     ai_visible: bool = True
-    nav_visible: bool = False
+    nav_visible: bool = True        # はじめから出しておく（シートがあることに気づけるように。Ver500）
     show_marks: bool = False        # エディターの記号を出すか（［マークダウン］。外すと記号を隠して書式を当てる。2026-11-30 班長指示）
     nav_width: int = 0
+    list_height: int = 0            # 仮名リストの高さ（画素。0 は既定の高さ。2026-12-15 班長指示）
     # オプションのナビゲーションの書体（"" は画面の書体）・字の大きさ・行の間隔（ポイント）。2026-11-24 班長指示
     nav_font_family: str = ""
     nav_font_size: int = NAV_FONT_SIZE
@@ -66,6 +68,10 @@ class AppConfig:
     # ai_prompt を書き換えた（または、既定の指示が新しくなったことを知らせた）ときの既定の指示の SHA-256。
     # 起動のときに今の既定の指示と違えば、一度だけ知らせる（2026-10-28 班長決定）
     ai_prompt_base: str = ""
+    # テーブルの構文ファイルの、AI への指示（ai_prompt・ai_prompt_base と同じ。Ver500）
+    table_prompt: str = ""
+    table_prompt_base: str = ""
+    table_zoom: int = 100           # テーブルの表示の倍率（%。画面だけ。PDF には関係しない）
 
     def remember_settings(self, settings):
         """文書の設定（vamd.Settings）を、次の新しい文書の既定として覚える（2026-10-23 班長指示）。"""
@@ -86,11 +92,13 @@ class AppConfig:
         if not isinstance(self.preview_visible, bool):
             self.preview_visible = True
         if not isinstance(self.nav_visible, bool):
-            self.nav_visible = False
+            self.nav_visible = True
         if not isinstance(self.show_marks, bool):
             self.show_marks = False
         if not isinstance(self.nav_width, int) or isinstance(self.nav_width, bool) or self.nav_width < 0:
             self.nav_width = 0
+        if not isinstance(self.list_height, int) or isinstance(self.list_height, bool) or self.list_height < 0:
+            self.list_height = 0
         if not self.vamd_folder:
             self.vamd_folder = str(default_folder())
         if not isinstance(self.editor_font_size, int) or not FONT_SIZE_RANGE[0] <= self.editor_font_size <= FONT_SIZE_RANGE[1]:
@@ -110,6 +118,12 @@ class AppConfig:
             self.ai_prompt = ""
         if not isinstance(self.ai_prompt_base, str):
             self.ai_prompt_base = ""
+        if not isinstance(self.table_prompt, str):
+            self.table_prompt = ""
+        if not isinstance(self.table_prompt_base, str):
+            self.table_prompt_base = ""
+        if self.table_zoom not in ZOOM_CHOICES:
+            self.table_zoom = 100
 
     def remember_pdf_folder(self, folder):
         folder = str(Path(folder).resolve())

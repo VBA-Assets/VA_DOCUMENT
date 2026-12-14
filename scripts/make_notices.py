@@ -1,6 +1,6 @@
 """VA Document が使っている部品のライセンスの表示（THIRD_PARTY_NOTICES.txt）を作る。
 
-exe に入る部品（Python・Tcl/Tk・ReportLab・pypdf・pdfplumber・pdfminer.six・pypdfium2〔PDFium〕・fontTools・Pillow・
+exe に入る部品（Python・Tcl/Tk・ReportLab・pypdf・pdfplumber・pdfminer.six・pypdfium2〔PDFium〕・openpyxl・fontTools・Pillow・
 tkinterdnd2・tkdnd・PyInstaller のブートローダーと、それらが使う部品）と、
 ボタンのアイコン（Fluent UI System Icons）のライセンスの全文を、いま入っている部品のファイルから集める。
 部品の版を上げたら、作り直してコミットする。
@@ -44,6 +44,8 @@ COMPONENTS = [
              "pdfium.txt", "pdfium-binaries.txt", "abseil.txt", "agg23.txt", "fast_float.txt", "freetype.txt", "icu.txt",
              "lcms.txt", "libjpeg_turbo.ijg", "libjpeg_turbo.md", "libopenjpeg.txt", "libpng.txt", "libtiff.txt",
              "llvm-libc.txt", "simdutf.txt", "zlib.txt")]),
+    ("openpyxl", "openpyxl", "Excel のファイルの取り込み（テーブル）", "MIT License", ["LICENCE.rst"]),
+    ("et_xmlfile", "et_xmlfile", "openpyxl が使う", "MIT License", ["LICENCE.rst", "LICENCE.python"]),
     ("fontTools", "fonttools", "書体の埋め込みの許可の確かめ", "MIT License",
      ["licenses/LICENSE", "licenses/LICENSE.external"]),
     ("Pillow", "pillow", "アイコンの画像", "MIT-CMU License", ["licenses/LICENSE"]),

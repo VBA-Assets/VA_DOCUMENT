@@ -71,7 +71,7 @@ CASES = {
           "| りんご | 3 | 300円 |\n| みかん | 10 | 1,000円 |\n以上の金額を支払え。",
     "太字": "# 総論\n本文に**太字**を含む。\n**全体が太字の段落。**\n# **見出しの太字**\n本文。",
     "空の行": "表題の前\n\n:=: 準備書面\n\n# 総論\n本文。\n\n## 小見出し\n本文。\n\n\n二つ空ける。",
-    "改ページ": "# 総論\n本文。\n<<<\n# 次のページ\n本文。\n<<<=\n# 新しいセクション\n本文。",
+    "改ページ": "# 総論\n本文。\n<<<\n# 次のページ\n本文。",
     "字下げ": ("　一字下げの段落で、長い文になるので折り返して二行目に続いていく段落の例である。そのうえで、さらに長く書く。\n"
              "->3 左に三字のインデントのある段落で、長い文になるので折り返して二行目に続いていく段落の例である。\n"
              "->2 　左に二字のインデントと字下げのある段落で、長い文になるので折り返して二行目に続いていく段落である。\n"
@@ -83,10 +83,19 @@ CASES = {
 
 @pytest.mark.parametrize("name", list(CASES))
 def test_marks_come_back(name, tmp_path):
-    """複合見出し・表・太字・空の行・改ページとセクション区切り・字下げと ->N・箇条書きと段落番号も戻る。記号に読める
+    """複合見出し・表・太字・空の行・改ページ・字下げと ->N・箇条書きと段落番号も戻る。記号に読める
     字（「# 」で始まる本文など）は、->0 を付けて字のまま組まれるようにする。"""
     before, after, r = round_trip(CASES[name], tmp_path, vamd.Settings("Saiban"))
     assert after == before
+
+
+def test_restarted_numbers_after_page_break(tmp_path):
+    """改ページの後で見出しの番号が振り直されていても（別紙など）、見出しとして読む（番号は、前からの続きになる。
+    2026-12-14 班長決定で、セクション区切りをなくしたため）。"""
+    _, _, r = round_trip("# 総論\n本文。\n# 各論\n本文。\n<<<\n->0 第１　別紙の見出し\n本文。\n->0 第２　次の見出し\n本文。",
+                         tmp_path, vamd.Settings("Saiban"))
+    assert [ln for ln in r.text.split("\n") if ln.startswith(("#", "<"))] == [
+        "# 総論", "# 各論", "<<<", "# 別紙の見出し", "# 次の見出し"]
 
 
 def test_web_headings_by_size(tmp_path):
@@ -130,11 +139,11 @@ def test_session_opens_pdf_without_vamd(tmp_path):
 
 def test_session_falls_back_to_plain_text(tmp_path, monkeypatch):
     """見出し・配置の読み取りに失敗したら、前の版と同じく字だけを取り出し、誤りを返す（画面で誤りの記録に残す）。"""
-    import va_document.session as session_module
+    import va_document.opening as opening
 
     def broken(path, settings):
         raise RuntimeError("読み取りの失敗")
-    monkeypatch.setattr(session_module, "pdf_to_markdown", broken)
+    monkeypatch.setattr(opening, "pdf_to_markdown", broken)
 
     def draw(c):
         c.setFont("Helvetica", 12)

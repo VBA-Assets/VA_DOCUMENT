@@ -161,3 +161,26 @@ def test_toc_levels_can_be_given_in_the_mark():
     # 段が 1〜9 でなければ記号ではない（そのまま本文になる）
     assert parse(["[TOC:0]"], dt)[0].kind != TOC
     assert vamd.is_line_mark(" [TOC:2] ") and not vamd.is_line_mark("[TOC:10]")
+
+
+def test_toc_indent():
+    """->2 [TOC] は、目次の全体を右へ2字ずらす（2026-12-15 班長指示）。ページ番号の位置は変えない。"""
+    dt = DOC_TYPES["Saiban"]
+    ts = Typesetter(dt)
+    body = ["<<<", "# 第一" + "長い見出し" * 8, "## 小", "### 細"]
+
+    def toc(mark):
+        paras = parse([mark] + body, dt)
+        assert paras[0].kind == TOC
+        return [ln.glyphs for ln in ts.layout(paras) if ln.para_index == 0]
+    plain, moved = toc("[TOC]"), toc("->2 [TOC]")
+    for text in ("１ 小", "(1) 細"):
+        a, b = (next(g for g in lines if "".join(c.ch for c in g if not c.is_number) == text) for lines in (plain, moved))
+        assert abs(b[0].x - a[0].x - 2 * ts.pitch) < 0.01 and abs(b[-1].x - a[-1].x) < 0.01
+    assert len(moved) == len(plain) == 4 and abs(moved[1][0].x - 3 * ts.pitch) < 0.01         # 折り返した行は、さらに1字
+    # 大きすぎる字数でも、字とページ番号は本文の幅に収まる
+    for glyphs in toc("->99 [TOC]"):
+        assert 0 <= glyphs[0].x < glyphs[-1].x < ts.text_w
+    # ほかのその行だけの記号には付けられない。目次の次の表は、目次のインデントにそろえない
+    assert not vamd.is_line_mark("->2 <<<") and vamd.is_line_mark("->2 [TOC:2]")
+    assert parse(["->2 [TOC]", "| あ |", "|---|", "| い |"], dt)[1].follows is None

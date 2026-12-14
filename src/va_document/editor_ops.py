@@ -9,16 +9,16 @@ import math
 import re
 import tkinter as tk
 
-from . import theme, vamd
+from . import menus, vamd
 from .document import (ALIGN_MARKS, BLANK, BULLET, BULLET_MARK, CELL_ALIGN_RE, CENTER_MARK, DISTRIBUTE_CLOSE_RE, DISTRIBUTE_OPEN,
                        HEADING, HEADING_BUTTON_MARK, HEADING_MARK_RE,
-                       LEFT_INDENT_MARK, LEFT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK, SECTION_BREAK,
-                       TABLE, TOC, area_of,
+                       LEFT_INDENT_MARK, LEFT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK,
+                       TABLE, TOC, area_of, line_mark,
                        cell_separators, image_mark, has_inline_marks, inline_mark_spans, is_line_mark, is_list_like,
                        is_table_line, lead_mark_len, leading_wrap,
                        move_wraps_after_marks, parse, remove_bold, split_inline, split_lead_marks, split_leading_space)
 from .current_line import CurrentLineMixin
-from .find_dialog import FindDialog
+from .find_dialog import FindMixin
 from .highlight_pen import PenMixin
 from .marks_view import MarksViewMixin
 from .paste_ops import PasteMixin
@@ -29,7 +29,7 @@ from .table_ops import TableCellMixin
 from .undo import undoable
 
 
-class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenMixin, MarksViewMixin):
+class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenMixin, MarksViewMixin, FindMixin):
     """エディターの操作（MainWindow に混ぜて使う）。現在行の強調表示は current_line.py、表のセルの操作は table_ops.py、
     画像の操作は image_ops.py、蛍光ペンの状態（［蛍光ペン］を押してから範囲を選ぶ）は highlight_pen.py、［マークダウン］は
     marks_view.py。"""
@@ -366,7 +366,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
     def _heading_space(self, line):
         """line 行目の見出しの前の空行をそろえる。その見出しのすぐ上の行が空行なら、その段と下の段（# の多い段）の
         見出しの前の空行を外し、そうでなければ、その段と上の段の見出しの前に入れる（2026-10-28 班長指示）。入れるときは、
-        二重に空けないよう、ほかの見出しのうち、文書の先頭・改ページとセクション区切りの直後・直前が空行（中身のない
+        二重に空けないよう、ほかの見出しのうち、文書の先頭・改ページの直後・直前が空行（中身のない
         配置の行も）・直前が見出しのものには入れない（選んだ見出しには、選んだとおり入れる）。ページの先頭に来た空行は、
         組むときに詰める（layout）。"""
         paras = [p for p in parse(self.raw_text().split("\n"), self.session.doc_type) if not p.area]
@@ -407,7 +407,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         ように。2026-10-29 班長指示）。本文から見出しにした行は、付けるだけで外さない（利用者が付けた空行・太字を
         消さないため）。前に同じ段の見出しがなければ、後の同じ段の見出しに合わせる（その段の最初の見出しで付け外しできる
         ように。2026-10-29 班長指示）。どちらにもなければ、何もしない。同じ段の見出しは、lines のほかの行を除いて探す（一緒に
-        見出しにした行にならわないため）。前の空行は、文書の先頭・改ページとセクション区切りの直後・直前が見出しの見出しには、
+        見出しにした行にならわないため）。前の空行は、文書の先頭・改ページの直後・直前が見出しの見出しには、
         空けるかどうかが表れないので、その次に近い同じ段の見出しを見る。入れるときも、見出しの前の空行と同じく、二重に空けない
         よう、それらの見出しには入れない。太字は、字のない見出し（まだ打っていない行）には付けない。"""
         paras = [p for p in parse(self.raw_text().split("\n"), self.session.doc_type) if not p.area]
@@ -528,10 +528,10 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
     def on_indent(self):
         """選んだ行（なければカーソルの行）に ->1 を付ける。対象の行がすべて既に ->N なら外す（ほかの
         ボタンと同じく、もう一度押すと解除。字数は、目次と同じくエディターで手で直す。2026-10-24 班長指示）。
-        既に ->N のある行の字数は変えない。見出し・箇条書き・段落番号の行には付けない（付けると見出しなどで
+        既に ->N のある行の字数は変えない。目次の行（[TOC:3]）にも付ける（2026-12-15 班長指示）。見出し・箇条書き・段落番号の行には付けない（付けると見出しなどで
         なくなるため）。Ctrl+Z 1回で戻せる。"""
         def target(line):
-            if not line.strip() or _structural_line(line):
+            if not line.strip() or (_structural_line(line) and line_mark(line.strip())[0] != TOC):
                 return None
             parts = split_lead_marks(move_wraps_after_marks(line))
             if not parts.left and (HEADING_MARK_RE.match(parts.rest) or LIST_MARK_RE.match(parts.rest)):
@@ -721,13 +721,6 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             n -= 1
         self.text.insert(f"{n}.0", mark + "\n")
 
-    def on_find(self, replace):
-        """検索と置換の画面を開く（開いていれば前に出す）。選んでいる文字があれば、検索する文字列に入れる。"""
-        selected = self._selection()
-        if self._find_dialog is None or not self._find_dialog.winfo_exists():
-            self._find_dialog = FindDialog(self)
-        self._find_dialog.show(selected if "\n" not in selected else "", replace)
-
     def _replace_undoable(self, text):
         """エディターの文章を、Ctrl+Z（元に戻す）で戻せる形で置き換える（AI の回答の貼り付けで使う。
         2026-10-23 班長決定。［貼り付けを元に戻す］のボタンの代わり）。text は仮名の文章。"""
@@ -747,8 +740,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         Control+クリックでも開く（Mac のふつうの操作）。"""
         mac = self.tk.call("tk", "windowingsystem") == "aqua"
         key = "⌘" if mac else "Ctrl+"
-        self.editor_menu = menu = tk.Menu(self.text, tearoff=0, background=theme.FIELD_BG, foreground=theme.TEXT,
-                                          activebackground=theme.HOVER_BG, activeforeground=theme.TEXT)
+        self.editor_menu = menu = menus.new_menu(self.text)
         # 働きは Ctrl+C・Ctrl+V と同じにする（仮想イベントを送る）。貼り付けは、Ctrl+V と同じく、仮名化した語を
         # 記号に置き換え、表・書式付きの字・画像も同じように貼る（_on_paste）。コピーするのはエディターの字なので、
         # 仮名化した語は記号のまま写る
@@ -773,10 +765,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         state = "normal" if self._sel_range() else "disabled"
         for label in ("コピー", "選択範囲を仮名化…")[:2 if self.ai_shown() else 1]:
             self.editor_menu.entryconfigure(label, state=state)
-        try:
-            self.editor_menu.tk_popup(event.x_root, event.y_root)
-        finally:
-            self.editor_menu.grab_release()
+        menus.post(self.editor_menu, event.x_root, event.y_root)
         return "break"
 
     REGISTER_MENU_LABEL = "選択範囲を仮名化…"
@@ -906,8 +895,8 @@ def _bold_heading_line(prefix, body, release):
 
 def _needs_space(before):
     """前の段落が before の見出しの前に、空行を入れるか（見出しの前の空行で、二重に空けないため。文書の先頭〔before が
-    None〕・空行・中身のない配置の行・見出し・改ページ・セクション区切りの後には入れない）。"""
-    return before is not None and before.kind not in (BLANK, HEADING, PAGE_BREAK, SECTION_BREAK) and (
+    None〕・空行・中身のない配置の行・見出し・改ページの後には入れない）。"""
+    return before is not None and before.kind not in (BLANK, HEADING, PAGE_BREAK) and (
         before.kind in (TABLE, TOC) or bool(before.number or before.text))
 
 

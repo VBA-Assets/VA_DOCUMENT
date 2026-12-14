@@ -1,15 +1,48 @@
 """確認の画面（種別の選択・記号と元の語の変更・外で書き換えられた・記号の元の語・内容証明・オプション・AI への指示・
-印刷）。"""
+印刷）。
+
+テキストとテーブルの両方で使う画面は、文の中の言葉（「エディター」か「表」か）だけが違うので、言葉を Words にまとめ、
+画面の words で切り替える（Ver500 で、VA Table の同じ画面を1つにした）。テーブルだけの画面は table\\dialogs.py。"""
 import tkinter as tk
+from dataclasses import dataclass
 from tkinter import messagebox, ttk
 
 from . import APP_NAME, errors, theme
-from .pseudonym import KINDS, NotRegistrable, letters_to_number, make_token, token_label, to_wide
+from .pseudonym import CLOSE, KINDS, OPEN, NotRegistrable, letters_to_number, make_token, normalize_label, token_label
+
+
+@dataclass(frozen=True)
+class Words:
+    """子の画面の文のうち、テキストとテーブルで違う言葉。"""
+    rename: str             # 元の語を直すと、どこの記号が変わるか
+    tokens: str             # 記号が出ている所
+    earlier: str            # 記号をそろえる相手
+    outside_name: str       # 外で書き換えられたものの呼び方
+    target: str             # 取り込む先
+    changed: str            # 変わった所の示し方
+    current: str            # 今の中身
+    missing_place: str      # 元の語の分からない記号が入る所
+    occurrences: str        # 記号に置き換わる所を数える範囲
+    prompt_for: str         # AI への指示を使うもの
+    print_note: str = ""    # 印刷の大きさの説明に足す字
+
+
+TEXT_WORDS = Words("文章", "テキスト", "前の書面", "構文ファイル（VAMD）が、VA Documentの外", "テキスト",
+                   "変わった段落は右の青い線で示", "テキストの文章", "テキスト", "今の文章", "文書")
+TABLE_WORDS = Words("表", "表", "前の表", "構文ファイル（VAMD）が、VA Documentの外", "表",
+                    "変わったセルは右上の青い印で示", "今の表", "表", "今の表", "表", "（向きは、レイアウトの「向き」のとおり）")
 
 
 class _Dialog(tk.Toplevel):
+    words = TEXT_WORDS
+
     def __init__(self, parent, title):
         super().__init__(parent)
+        win = parent
+        while win is not None and not hasattr(type(win), "table_active"):
+            win = win.master
+        if win is not None and win.table_active():      # 今のシートがテーブルなら、テーブルの言葉にする
+            self.words = TABLE_WORDS
         self.title(title)
         self.transient(parent)
         self.configure(background=theme.WINDOW_BG)
@@ -18,7 +51,7 @@ class _Dialog(tk.Toplevel):
 
     def run(self):
         self.update_idletasks()
-        parent = self.master
+        parent = self.master.winfo_toplevel()
         x = parent.winfo_rootx() + max((parent.winfo_width() - self.winfo_reqwidth()) // 2, 0)
         y = parent.winfo_rooty() + max((parent.winfo_height() - self.winfo_reqheight()) // 3, 0)
         self.geometry(f"+{x}+{y}")
@@ -41,6 +74,8 @@ class _TokenFields:
     """種別と記号の字の欄（仮名化・一覧の変更の画面で使う）。記号の字は自動で入れず、利用者が必ず打つ（2026-10-25 班長決定。
     「自分の側はＡから、相手の側はＸから」・番号・漢字など、文書をまたいで同じ人に同じ記号を付けられる
     ように。英字・数字・漢字などを使え、字数の制限はない。はじめは英字を選ぶボタンだったが、同じ日に打ち込む欄に戻した）。"""
+
+    branched = False        # 記号の字の後ろに乱数の枝番を付ける画面か（RegisterManyDialog）
 
     def token_fields(self, body, dictionary, kind, letters, keep=None):
         self.dictionary, self.keep = dictionary, keep
@@ -67,13 +102,19 @@ class _TokenFields:
         self._show()
 
     def _show(self):
-        kind, letters = self.kind.get(), self.letters.get().strip(" 　")
-        self.preview.configure(text=f"記号：〔{kind}{to_wide(letters) or '？'}〕")
+        kind, letters = self.kind.get(), self.letters.get()
+        branch = "－（乱数）" if self.branched else ""
+        self.preview.configure(text=f"記号：〔{kind}{normalize_label(letters) or '？'}{branch}〕")
         mine = self.keep.token if self.keep is not None else None
         current = {e.token: e.word for e in self.dictionary.entries.values()}
-        in_use, released = [], []
-        # 英字の記号を Ａ・Ｂ…ＡＡ の順に先に、ほかの字の記号を後に並べる
+        in_use, released, branches = [], [], {}
+        # 英字の記号を Ａ・Ｂ…ＡＡ の順に先に、ほかの字の記号を後に並べる。枝番の付いた記号は、字ごとにまとめる（多くの
+        # セルを仮名化すると、画面が縦に伸びるため）
         for label in sorted(self.dictionary.used[kind], key=lambda x: (letters_to_number(x) == 0, letters_to_number(x), x)):
+            base, dash, _ = label.partition("－")
+            if dash and (self.keep is None or make_token(kind, label) != self.keep.token):
+                branches[base] = branches.get(base, 0) + 1
+                continue
             token = make_token(kind, label)
             if token == mine:
                 continue
@@ -84,6 +125,8 @@ class _TokenFields:
                 released.append(f"{token}（{before}）" if before else token)
         # 記号ごとに改行する（Tk の折り返しは、記号の途中や括弧の中でも切れるため）
         lines = []
+        for base, count in branches.items():
+            in_use.append(f"{OPEN}{kind}{base}－…{CLOSE}（枝番の記号 {count} 個）")
         if in_use:
             lines += ["この文書で使っている記号（使えません）："] + ["　" + x for x in in_use]
         if released:
@@ -161,8 +204,8 @@ class EditDialog(_Dialog, _TokenFields):
         box.pack(side="left", fill="x", expand=True)
         self.token_fields(body, dictionary, entry.kind, token_label(entry.token) or "", keep=entry)
         # 文ごとに改行する（Tk の折り返しは行頭の禁則を守らず、「AI」の後の空白でも切れるため）
-        ttk.Label(body, text="元の語を直すと、文章の中のこの記号は、すべて新しい語になります（誤字の訂正など）。\n"
-                  "記号を変えると、エディターの記号も変わります（前の書面と記号をそろえるときなど）。\n"
+        ttk.Label(body, text=f"元の語を直すと、{self.words.rename}の中のこの記号は、すべて新しい語になります（誤字の訂正など）。\n"
+                  f"記号を変えると、{self.words.tokens}の記号も変わります（{self.words.earlier}と記号をそろえるときなど）。\n"
                   "AI の前の回答にある前の記号は、取り込むときに「仮名化する語の一覧にない記号」として知らせます。",
                   style="Note.TLabel", justify="left").pack(anchor="w", pady=(8, 0))
         bar = self.buttons("変える", self.ok)
@@ -183,38 +226,31 @@ class EditDialog(_Dialog, _TokenFields):
             self.destroy()
 
     def unregister(self):
-        """仮名化を解除する（エディターの記号は元の語に戻る）。［いいえ］なら画面に戻る。"""
+        """仮名化を解除する（記号は元の語に戻る）。［いいえ］なら画面に戻る。"""
         e = self.entry
         if messagebox.askyesno(APP_NAME, f"「{e.word}」（{e.token}）の仮名化を解除しますか？\n"
-                               "エディターの記号は、元の語に戻ります。", parent=self):
+                               f"{self.words.tokens}の記号は、元の語に戻ります。", parent=self):
             self.result = UNREGISTER
             self.destroy()
 
 
-class ChangedOutsideDialog(_Dialog):
-    """構文ファイルが外で書き換えられたことを知らせ、どうするかを尋ねる。result は "import"・"overwrite"・None。"""
+class _ChoiceDialog(_Dialog):
+    """説明と、いくつかのボタンから1つを選ぶ画面。result は選んだ値（右端のボタン・Esc なら None）。"""
 
-    def __init__(self, parent, at_save):
-        super().__init__(parent, "構文ファイルが書き換えられています")
+    WRAP = 640              # 説明を折り返す幅（画素）
+
+    def choices(self, message, options, cancel_text):
+        """options は (ボタンの字, 値) の並び（左から。先頭を主なボタンにする）。"""
         self.result = None
         body = ttk.Frame(self, padding=(16, 14, 16, 4))
         body.pack(fill="both")
-        msg = ("構文ファイル（VAMD）が、VA Documentの外で書き換えられています"
-               "（テキストエディターで直した、AI の回答を上書き保存した、など）。\n")
-        if at_save:
-            msg += ("このまま保存すると、外で書き換えた中身は消えます。\n"
-                    "［取り込む］：外で書き換えた中身をエディターに取り込んでから保存します（変わった段落は右の青い線で示します）。\n"
-                    "［上書きする］：外で書き換えた中身を捨てて、エディターの文章で保存します。")
-        else:
-            msg += "外で書き換えた中身を、エディターに取り込みますか？（変わった段落は右の青い線で示し、Ctrl+Z で元に戻せます）"
-        ttk.Label(body, text=msg, justify="left").pack(anchor="w")
+        ttk.Label(body, text=message, justify="left", wraplength=self.WRAP).pack(anchor="w")
         bar = ttk.Frame(self, padding=(12, 10, 12, 12))
         bar.pack(side="bottom", fill="x")
-        ttk.Button(bar, text="キャンセル" if at_save else "取り込まない", command=self.cancel).pack(side="right")
-        if at_save:
-            ttk.Button(bar, text="上書きする", command=lambda: self.choose("overwrite")).pack(side="right", padx=(0, 8))
-        ttk.Button(bar, text="取り込む", style="Accent.TButton",
-                   command=lambda: self.choose("import")).pack(side="right", padx=(0, 8))
+        ttk.Button(bar, text=cancel_text, command=self.cancel).pack(side="right")
+        for k, (text, value) in reversed(list(enumerate(options))):
+            ttk.Button(bar, text=text, command=lambda v=value: self.choose(v),
+                       style="TButton" if k else "Accent.TButton").pack(side="right", padx=(0, 8))
         self.run()
 
     def choose(self, value):
@@ -222,17 +258,92 @@ class ChangedOutsideDialog(_Dialog):
         self.destroy()
 
 
+class ChangedOutsideDialog(_ChoiceDialog):
+    """構文ファイルが外で書き換えられたことを知らせ、どうするかを尋ねる。result は "import"・"overwrite"・None。
+    names は、書き換えられたシートの名前（シートが1つだけの文書では空）。"""
+
+    WRAP = 760
+
+    def __init__(self, parent, at_save, names=()):
+        super().__init__(parent, "構文ファイルが書き換えられています")
+        w = self.words
+        msg = (f"{w.outside_name}で書き換えられています"
+               "（テキストエディターで直した、AI の回答を上書き保存した、など）。\n"
+               + (f"書き換えられたシート：{'、'.join(f'「{n}」' for n in names)}\n" if names else ""))
+        if at_save:
+            msg += ("このまま保存すると、外で書き換えた中身は消えます。\n"
+                    f"［取り込む］：外で書き換えた中身を{w.target}に取り込んでから保存します（{w.changed}します）。\n"
+                    f"［上書きする］：外で書き換えた中身を捨てて、{w.current}で保存します。")
+        else:
+            msg += f"外で書き換えた中身を、{w.target}に取り込みますか？（{w.changed}し、Ctrl+Z で元に戻せます）"
+        self.choices(msg, [("取り込む", "import")] + [("上書きする", "overwrite")] * at_save, "キャンセル" if at_save else "取り込まない")
+
+
+class InUseDialog(_ChoiceDialog):
+    """開こうとした文書が、ほかで編集中のとき（editing.InUse）に、どうするかを尋ねる（設計書の5.6。2026-12-14 班長決定）。result は
+    opening.VIEW（閲覧だけ）・opening.TAKE（印を外して開く）・None（開かない）。"""
+
+    def __init__(self, parent, in_use):
+        from .opening import TAKE, VIEW
+        super().__init__(parent, "編集中の文書")
+        since = f"{in_use.since.month}月{in_use.since.day}日 {in_use.since:%H:%M}"
+        view = "［閲覧だけで開く］：見ることと印刷はできますが、保存はできません。"
+        if in_use.here:         # このパソコンの別の画面で、確かに開いている：印は外せない
+            self.choices(f"この文書は、このパソコンの別の VA Document で編集中です（{since} から）。\n\n{view}",
+                         [("閲覧だけで開く", VIEW)], "開かない")
+            return
+        self.choices(f"この文書は、ほかのパソコンで編集中です（{since} から）。\n\n{view}\n"
+                     "［編集中の印を外して開く］：だれも編集していないのに、この知らせが出るときに使います（パソコンの電源が急に切れた"
+                     "ときなどに、印が残ることがあります）。編集している人がいないことを、先に確かめてください。",
+                     [("閲覧だけで開く", VIEW), ("編集中の印を外して開く", TAKE)], "開かない")
+
+
+class SheetsMissingDialog(_ChoiceDialog):
+    """一部のシートの構文ファイルが見つからないとき（opening.SheetsMissing）に、どうするかを尋ねる（設計書の3.4。2026-12-14
+    班長決定）。result は opening.REBUILD（PDF から作り直す）・opening.SKIP（あるシートだけを開く）・None。"""
+
+    def __init__(self, parent, missing):
+        from .opening import REBUILD, SKIP
+        super().__init__(parent, "構文ファイルが見つかりません")
+        message = f"この文書の {missing.total} 枚のシートのうち、次の構文ファイルが見つかりません：\n" + "、".join(missing.names)
+        options = [("あるシートだけを開く", SKIP)]
+        if missing.can_rebuild:
+            options.insert(0, ("PDF から作り直す", REBUILD))
+            # \u00a0：ボタンの名前の中で、行が分かれないようにする
+            message += ("\n\n［PDF\u00a0から作り直す］：見つからないシートを、書式付きファイル（PDF）から作り直して、すべてのシートを開きます。"
+                        "見つかったシートから仮名リストに戻せた語は記号になりますが、ほかの語は、仮名化していたものも実名のまま残ります。"
+                        "書式が元と違うことがあります。")
+        self.choices(message + "\n\n［あるシートだけを開く］：見つからないシートは開きません。そのまま保存すると、PDF から消えます。",
+                     options, "キャンセル")
+
+
+class VamdMissingDialog(_ChoiceDialog):
+    """VA Document で作った PDF の構文ファイルが見つからないとき、どうするかを尋ねる（設計書の5.6。2026-12-14 班長決定）。result は
+    "choose"（構文ファイルを選ぶ）・"new"（新しい文書として開く）・None。"""
+
+    def __init__(self, parent, name, folder):
+        super().__init__(parent, "構文ファイルが見つかりません")
+        self.choices(f"この書式付きファイル（PDF）の構文ファイルが見つかりません：{name}\n探した場所：{folder}\n\n"
+                     "ほかの人やほかのパソコンで作った文書なら、［キャンセル］を押し、［ファイル］→［オプション…］の"
+                     "「構文ファイル（.vamd）の保存場所」を、その人と同じフォルダにしてから、開き直してください。\n\n"
+                     "構文ファイルがほかの場所にあるときは、［構文ファイルを選ぶ］で選んでください。次に保存するとき、上の"
+                     "「探した場所」に保存するので、その後は選ばずに開けます。\n\n"
+                     "［新しい文書として開く］を選ぶと、仮名化していない、新しい文書になります（仮名リストは空で、文章は実名の"
+                     "ままです）。AI に渡す前に、仮名化し直してください。",
+                     [("構文ファイルを選ぶ", "choose"), ("新しい文書として開く", "new")], "キャンセル")
+
+
 class MissingDialog(_Dialog):
     """元の語が求まらなかった記号の、元の語を利用者に尋ねる（仕様.md の7）。"""
 
-    def __init__(self, parent, session, result):
+    def __init__(self, parent, result):
         super().__init__(parent, "記号の元の語")
         self.answers = {}
         r = result.recovery
         head = ttk.Frame(self, padding=(12, 12, 12, 4))
         head.pack(fill="x")
         ttk.Label(head, text="次の記号の元の語が、PDF から求まりませんでした。分かるものは入力してください。\n"
-                             "空のままにした記号は、記号のまま入力欄に入ります（後から［選択範囲を仮名化］で仮名化できます）。",
+                             f"空のままにした記号は、記号のまま{self.words.missing_place}に入ります（後から［選択範囲を仮名化］で仮名化できます）。",
                   justify="left").pack(anchor="w")
         grid = ttk.Frame(self, padding=(12, 4))
         grid.pack(fill="both", expand=True)
@@ -255,16 +366,25 @@ class MissingDialog(_Dialog):
         self.destroy()
 
 
-class NaiyouDialog(_Dialog):
-    """内容証明の字数・行数を超えた所を知らせ、保存するかを尋ねる（2026-10-24 班長指示）。ok が真なら保存する。"""
+class _ConfirmDialog(_Dialog):
+    """［…する］を押したときだけ、ok が真になる画面。"""
 
-    def __init__(self, parent, problem):
-        super().__init__(parent, "内容証明の字数・行数")
-        self.ok = False
+    ok = False
+
+    def accept(self):
+        self.ok = True
+        self.destroy()
+
+
+class NaiyouDialog(_ConfirmDialog):
+    """内容証明の書式に合わない所（字数・行数・テーブルのシート）を知らせ、保存するかを尋ねる（2026-10-24 班長指示）。message は
+    その説明。ok が真なら保存する。"""
+
+    def __init__(self, parent, message):
+        super().__init__(parent, "内容証明の書式")
         body = ttk.Frame(self, padding=(16, 14, 16, 4))
         body.pack(fill="both")
-        ttk.Label(body, text=problem.message() + "\n\nエディターのカーソルを、その行に動かしました。"
-                             "このまま保存すると、内容証明として出せないことがあります。",
+        ttk.Label(body, text=message + "\n\nこのまま保存すると、内容証明として出せないことがあります。",
                   justify="left", wraplength=520).pack(anchor="w")
         bar = ttk.Frame(self, padding=(12, 10, 12, 12))
         bar.pack(side="bottom", fill="x")
@@ -275,19 +395,14 @@ class NaiyouDialog(_Dialog):
         self.bind("<Return>", lambda e: self.cancel())
         self.run()
 
-    def accept(self):
-        self.ok = True
-        self.destroy()
 
-
-class LoadEntriesDialog(_Dialog):
+class LoadEntriesDialog(_ConfirmDialog):
     """［ファイルから読み込む］：読み込む仮名化した語を見せ、読み込むかを確かめる（2026-10-29 班長決定）。選んだファイルの
     名前（どの案件の文書かを見分ける手がかり）・足す語の一覧・今の一覧と同じ語の数・今の文章で記号に置き換わる所の数・作り直せなかった
     記号の数を出す。ok が真なら読み込む。"""
 
     def __init__(self, parent, loaded):
         super().__init__(parent, "仮名化する語を読み込む")
-        self.ok = False
         body = ttk.Frame(self, padding=(16, 14, 16, 4))
         body.pack(fill="both", expand=True)
         plan = loaded.plan
@@ -311,7 +426,7 @@ class LoadEntriesDialog(_Dialog):
         notes = []
         if plan.same:
             notes.append(f"この文書の一覧に同じ語・同じ記号であるもの {len(plan.same)} 語は、そのままにします。")
-        notes.append(f"今の文章で記号に置き換わる所：{loaded.occurrences} か所（PDF の字は変わりません）。")
+        notes.append(f"{self.words.occurrences}で記号に置き換わる所：{loaded.occurrences} か所（PDF の字は変わりません）。")
         if loaded.unrecovered:
             notes.append(f"元の語を作り直せなかった記号 {loaded.unrecovered} 個は、読み込みません。")
         ttk.Label(body, text="\n".join(notes), style="Note.TLabel", justify="left", wraplength=520
@@ -319,29 +434,41 @@ class LoadEntriesDialog(_Dialog):
         self.buttons("読み込む", self.accept)
         self.run()
 
-    def accept(self):
-        self.ok = True
-        self.destroy()
-
 
 class OptionsDialog(_Dialog):
     """オプション（構文ファイルの保存場所、エディターの書体・字の大きさ・行の間隔。2026-10-24 班長指示。ナビゲーションの
     書体・字の大きさ・行の間隔。2026-11-24 班長指示）。
-    result は {"vamd_folder", "font_family", "font_size", "line_spacing", "nav_font_family", "nav_font_size",
-    "nav_line_spacing", "prompt"}（prompt は直した AI への指示。直していなければ None。やめたら result が None）。"""
+    一番上の「この文書の番号と目次」だけは、この PC の設定でなく、今の文書の設定（2026-12-14 班長決定）。
+    result は {"document"（vamd.Settings の項目: 値）, "vamd_folder", "font_family", "font_size", "line_spacing", "nav_font_family", "nav_font_size",
+    "nav_line_spacing", "prompt", "table_prompt"}（prompt・table_prompt は、直した AI への指示〔テキスト・テーブル〕。直して
+    いなければ None。やめたら result が None）。"""
 
     DEFAULT_FONT = "（既定）"
     LIST_BOX_TITLE = "ナビゲーション・仮名リスト"     # 2つの一覧に共通の書体の設定の枠
 
-    def __init__(self, parent, cfg, font_choices, size_range, spacing_range, prompt, default_prompt, nav_spacing_range):
+    # 今の文書の番号と目次（vamd.Settings の項目, 名前, 説明）
+    DOCUMENT_CHECKS = (
+        ("page_continued", "ページ番号連続", "すべてのシートを通して番号を付けます。外すと、シートごとに1から付けます。"),
+        ("heading_continued", "見出し番号連続", "前のテキストのシートの続きの番号を付けます。外すと、シートごとに最初から付けます。"),
+        ("toc_all", "目次に全シートの見出し", "ほかのシートの名前と見出しも載せます。外すと、目次を置いたシートの見出しだけを載せます。"))
+
+    def __init__(self, parent, cfg, font_choices, size_range, spacing_range, prompts, nav_spacing_range, settings):
         super().__init__(parent, "オプション")
         self.result = None
         self.size_range, self.spacing_range, self.nav_spacing_range = size_range, spacing_range, nav_spacing_range
-        self.prompt, self.default_prompt, self.new_prompt = prompt, default_prompt, None
+        self.prompts = prompts              # {"prompt"・"table_prompt": (今の指示, 既定の指示)}
+        self.new_prompts, self.prompt_notes = {}, {}
         body = ttk.Frame(self, padding=(16, 14, 16, 4))
         body.pack(fill="both", expand=True)
-        box = ttk.Labelframe(body, text="構文ファイル（.vamd）の保存場所", padding=(10, 6))
+        box = ttk.Labelframe(body, text="この文書の番号と目次", padding=(10, 6))
         box.pack(fill="x")
+        self.document = {}
+        for r, (key, label, note) in enumerate(self.DOCUMENT_CHECKS):
+            self.document[key] = var = tk.BooleanVar(self, value=getattr(settings, key))
+            tk.Checkbutton(box, text=label, variable=var).grid(row=r, column=0, sticky="w")
+            ttk.Label(box, text=note, style="Note.TLabel").grid(row=r, column=1, sticky="w", padx=(10, 0))
+        box = ttk.Labelframe(body, text="構文ファイル（.vamd）の保存場所", padding=(10, 6))
+        box.pack(fill="x", pady=(10, 0))
         self.folder = tk.StringVar(value=cfg.vamd_folder)
         row = ttk.Frame(box)
         row.pack(fill="x")
@@ -354,23 +481,24 @@ class OptionsDialog(_Dialog):
                        "置かないでください。\n"
                        "ほかの人が構文ファイルを開いて実名に戻すには、同じ文書の書式付きファイル（PDF）も必要です。").pack(anchor="w", pady=(6, 0))
         self.family, self.size, self.spacing = self._font_box(
-            body, "エディター", cfg.editor_font_family, cfg.editor_font_size, cfg.editor_line_spacing_pt, font_choices,
+            body, "テキスト", cfg.editor_font_family, cfg.editor_font_size, cfg.editor_line_spacing_pt, font_choices,
             spacing_range, "書体は、全角と半角の幅がそろうものから選べます。\n"
-                           "書体・字の大きさ・行の間隔は、エディターの見た目だけで、PDF には関係しません。")
+                           "書体・字の大きさ・行の間隔は、テキストの見た目だけで、PDF には関係しません。")
         # ナビゲーション（見出しの一覧）と「仮名化する語」の一覧も、エディターと同じ項目を変えられる（2026-11-24 班長指示。
-        # 2つの一覧は同じ字にし、設定も1つにした）。（既定）の書体は、エディターの（既定）と同じ（同日 班長指摘）
+        # 2つの一覧は同じ字にし、設定も1つにした）。（既定）の書体は、テキストの（既定）と同じ（同日 班長指摘）
         self.nav_family, self.nav_size, self.nav_spacing = self._font_box(
             body, self.LIST_BOX_TITLE, cfg.nav_font_family, cfg.nav_font_size, cfg.nav_line_spacing_pt, font_choices,
-            nav_spacing_range, "（既定）の書体は、エディターの（既定）と同じです。\n"
+            nav_spacing_range, "（既定）の書体は、テキストの（既定）と同じです。\n"
                                "書体・字の大きさ・行の間隔は、2つの一覧の見た目だけで、PDF には関係しません。")
         box = ttk.Labelframe(body, text="AI への指示（構文ファイルの上の部分）", padding=(10, 6))
         box.pack(fill="x", pady=(10, 0))
-        row = ttk.Frame(box)
-        row.pack(fill="x")
-        self.prompt_note = ttk.Label(row, style="Note.TLabel")
-        self.prompt_note.pack(side="left")
-        ttk.Button(row, text="確認・修正", command=self.edit_prompt).pack(side="right")
-        self._show_prompt_state()
+        for r, (key, label) in enumerate((("prompt", "テキスト"), ("table_prompt", "テーブル"))):
+            ttk.Label(box, text=label).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
+            self.prompt_notes[key] = note = ttk.Label(box, style="Note.TLabel")
+            note.grid(row=r, column=1, sticky="w", pady=2)
+            ttk.Button(box, text="確認・修正", command=lambda k=key: self.edit_prompt(k)).grid(row=r, column=2, sticky="e", pady=2)
+            self._show_prompt_state(key)
+        box.columnconfigure(1, weight=1)
         self.buttons("OK", self.accept, "キャンセル")
         self.run()
 
@@ -410,17 +538,17 @@ class OptionsDialog(_Dialog):
             return None
         return size, spacing
 
-    def _show_prompt_state(self):
-        current = self.new_prompt if self.new_prompt is not None else self.prompt
-        same = current.rstrip() == self.default_prompt.rstrip()
-        self.prompt_note.configure(text="既定の指示を使っています。" if same else "ユーザーによって書き換えられた指示を使っています。")
+    def _show_prompt_state(self, key):
+        current, default = self.new_prompts.get(key, self.prompts[key][0]), self.prompts[key][1]
+        same = current.rstrip() == default.rstrip()
+        self.prompt_notes[key].configure(text="既定の指示を使っています。" if same else "ユーザーによって書き換えられた指示を使っています。")
 
-    def edit_prompt(self):
-        current = self.new_prompt if self.new_prompt is not None else self.prompt
-        dlg = PromptDialog(self, current, self.default_prompt)
+    def edit_prompt(self, key="prompt"):
+        dlg = PromptDialog(self, self.new_prompts.get(key, self.prompts[key][0]), self.prompts[key][1],
+                           TEXT_WORDS if key == "prompt" else TABLE_WORDS)
         if dlg.result is not None:
-            self.new_prompt = dlg.result
-            self._show_prompt_state()
+            self.new_prompts[key] = dlg.result
+            self._show_prompt_state(key)
 
     def browse(self):
         from tkinter import filedialog
@@ -435,7 +563,7 @@ class OptionsDialog(_Dialog):
         if not folder or not Path(folder).is_dir():
             messagebox.showerror(APP_NAME, "構文ファイルの保存場所のフォルダが見つかりません。", parent=self)
             return
-        editor = self._numbers("エディター", self.size, self.spacing, self.spacing_range)
+        editor = self._numbers("テキスト", self.size, self.spacing, self.spacing_range)
         if editor is None:
             return
         nav = self._numbers(self.LIST_BOX_TITLE, self.nav_size, self.nav_spacing, self.nav_spacing_range)
@@ -444,9 +572,9 @@ class OptionsDialog(_Dialog):
 
         def family(var):
             return "" if var.get() == self.DEFAULT_FONT else var.get()
-        self.result = {"vamd_folder": folder, "font_family": family(self.family), "font_size": editor[0],
+        self.result = {"document": {key: var.get() for key, var in self.document.items()}, "vamd_folder": folder, "font_family": family(self.family), "font_size": editor[0],
                        "line_spacing": editor[1], "nav_font_family": family(self.nav_family), "nav_font_size": nav[0],
-                       "nav_line_spacing": nav[1], "prompt": self.new_prompt}
+                       "nav_line_spacing": nav[1], **{k: self.new_prompts.get(k) for k in self.prompts}}
         self.destroy()
 
 
@@ -454,14 +582,15 @@ class PromptDialog(_Dialog):
     """AI への指示（構文ファイルの区切りの行より上の部分）を確かめ、直す（2026-10-24 班長指示）。
     result は直した指示（やめたら None）。"""
 
-    def __init__(self, parent, prompt, default_prompt):
+    def __init__(self, parent, prompt, default_prompt, words=TEXT_WORDS):
         super().__init__(parent, "AI への指示")
+        self.words = words
         self.result = None
         self.default_prompt = default_prompt
         head = ttk.Frame(self, padding=(12, 12, 12, 4))
         head.pack(fill="x")
         ttk.Label(head, justify="left",
-                  text="構文ファイルの上に付ける、AI への指示です。今の文書と、これから作る文書に使います。\n"
+                  text=f"構文ファイルの上に付ける、AI への指示です。今の{self.words.prompt_for}と、これから作る{self.words.prompt_for}に使います。\n"
                        "記号（〔人名Ａ〕など）や区切りの行を残すよう求める部分は、消さないでください。").pack(anchor="w")
         frame = ttk.Frame(self, padding=(12, 0))
         frame.pack(fill="both", expand=True)
@@ -536,7 +665,7 @@ class PrintDialog(_Dialog):
         self.copies = tk.StringVar(value="1")
         ttk.Spinbox(row, textvariable=self.copies, from_=1, to=99, width=5).pack(side="left", padx=(8, 0))
         ttk.Label(body, style="Note.TLabel", justify="left",
-                  text="印刷プレビューのとおりに、A4 の実際の大きさで印刷します。\n"
+                  text=f"印刷プレビューのとおりに、A4 の実際の大きさで印刷します{self.words.print_note}。\n"
                        "用紙のトレイ・両面などは、［プロパティ］で決めてください。").pack(anchor="w", pady=(10, 0))
         self.buttons("印刷", self.accept, "キャンセル")
         self.bind("<Return>", lambda e: self.accept())
@@ -549,7 +678,8 @@ class PrintDialog(_Dialog):
         side.pack(side="right", fill="y")
         ttk.Label(side, text="印刷プレビュー", style="Note.TLabel").pack(anchor="w")
         scale = max(1.0, self.winfo_fpixels("1i") / 96)
-        page_w, page_h = self.doc.size(0)
+        # 縦と横のページの混ざる文書では、どちらも入る大きさの欄の中央に出す（ページを送っても、画面の大きさが変わらないように）
+        page_w, page_h = (max(x) for x in zip(*(self.doc.size(k) for k in range(self.pages))))
         self._zoom = self.PREVIEW_HEIGHT * scale / page_h
         w, h = round(page_w * self._zoom), round(page_h * self._zoom)
         # 読めない指定のときに出す白い紙（絵の大きさを変えず、画面が伸び縮みしないように）
@@ -557,8 +687,8 @@ class PrintDialog(_Dialog):
         self._blank.put(theme.FIELD_BG, to=(0, 0, w, h))
         holder = ttk.Frame(side, style="Border.TFrame", padding=1)
         holder.pack(pady=(4, 6))
-        self.page_view = tk.Label(holder, image=self._blank, compound="center", borderwidth=0,
-                                  background=theme.FIELD_BG, foreground=theme.NOTE)
+        self.page_view = tk.Label(holder, image=self._blank, compound="center", borderwidth=0, width=w, height=h,
+                                  background=theme.WINDOW_BG, foreground=theme.NOTE)
         self.page_view.pack()
         nav = ttk.Frame(side)
         nav.pack()

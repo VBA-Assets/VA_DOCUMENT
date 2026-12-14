@@ -14,29 +14,29 @@ import io
 import unicodedata
 from pathlib import Path
 
-import pdfplumber
-
 GAP = 1.0       # 行の中で、字と字の間が字の大きさのこの倍より広ければ、半角空白を補う（描いていない空白）
 JOIN = 0.5      # 行と行の間が行の高さのこの倍以下なら、同じ段落としてつなぐ
 
 
-def _open(path):
-    # ファイルを開いたままにしない（読み終えたら閉じ、保存し直しを妨げない）
+def open_pdf(path):
+    """PDF を pdfplumber で開く（with で使う）。ファイルは開いたままにしない（読み終えたら閉じ、保存し直しを妨げない）。"""
+    import pdfplumber       # 読み込みに 0.14 秒ほどかかるので、PDF を開くときに読み込む（起動を遅くしない）
     return pdfplumber.open(io.BytesIO(Path(path).read_bytes()))
 
 
 def pdf_chars(path, units=False):
     """ページごとの [(字, 字の左端, 基準線)] のリスト。位置はポイントで、基準線は用紙の上端から。PDF に描いた順。
     units が真なら、字の段落・セルの印の番号（MCID。pdfwriter が付ける。印のない字は None）を足した4つ組にする。"""
-    out = []
-    with _open(path) as pdf:
-        for page in pdf.pages:
-            h = page.height
-            if units:
-                out.append([(c["text"], c["matrix"][4], h - c["matrix"][5], c.get("mcid")) for c in page.chars])
-            else:
-                out.append([(c["text"], c["matrix"][4], h - c["matrix"][5]) for c in page.chars])
-    return out
+    with open_pdf(path) as pdf:
+        return [page_chars(page, units) for page in pdf.pages]
+
+
+def page_chars(page, units=False):
+    """pdfplumber の1ページの字（pdf_chars の1ページ分）。"""
+    h = page.height
+    if units:
+        return [(c["text"], c["matrix"][4], h - c["matrix"][5], c.get("mcid")) for c in page.chars]
+    return [(c["text"], c["matrix"][4], h - c["matrix"][5]) for c in page.chars]
 
 
 def _kangxi(s):
@@ -51,7 +51,7 @@ def plain_text(path):
     行と行の間が狭く、次の行が前の行より左に出ていなければ、同じ段落としてつなぐ。ページの外の字（はみ出した表など、
     見えない字）と、数字だけの段落（ページ番号）は除く。描いた全角空白は、そのまま残す。"""
     paras = []
-    with _open(path) as pdf:
+    with open_pdf(path) as pdf:
         for page in pdf.pages:
             x0, top0, x1, bottom0 = page.bbox
             rows = {}

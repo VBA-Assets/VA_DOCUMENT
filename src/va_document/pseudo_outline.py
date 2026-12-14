@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from .doctypes import number_text
+from .document import advance, heading_number
 
 HEADING, COMPOSITE, BULLET, NUMBER = "heading", "composite", "bullet", "number"
 
@@ -77,10 +78,9 @@ class Outliner:
 
     # ---------- 状態 ----------
 
-    def section_break(self):
-        """セクション区切り（<<<=）：番号を振り直し、初めの状態に戻す。"""
-        self.counters = [0] * 9
-        self.current, self.seen, self.stopped, self.prev_number = 0, False, False, 0
+    def restart(self):
+        """見出しの番号を、はじめから数え直す（番号を振り直している PDF の続きを読むため）。"""
+        self.counters, self.current = [0] * 9, 0
 
     @property
     def free(self):
@@ -107,19 +107,12 @@ class Outliner:
     def _advanced(self, level, counters=None):
         """レベル level の見出しを1つ進めたときの (番号の字, 進めた後の番号の組)。document.parse と同じ数え方。
         その字の種類で表せない番号（ア〜ンを超えたカタカナなど）なら、番号の字は None。"""
-        dt = self.dt
         counters = list(self.counters if counters is None else counters)
-        counters[level - 1] = counters[level - 1] + 1 if counters[level - 1] else dt.start_at[level - 1]
-        for k in range(level, 9):
-            if dt.reset_on[k] and dt.reset_on[k] >= level:
-                counters[k] = 0
-        num = dt.number_formats[level - 1]
+        advance(self.dt, counters, level)
         try:
-            for k in range(9):
-                num = num.replace(f"%{k + 1}", number_text(dt.number_styles[k], counters[k]) if counters[k] else "")
+            return heading_number(self.dt, counters, level), counters
         except (IndexError, ValueError):
             return None, counters
-        return num, counters
 
     @staticmethod
     def _after(text, k, number, needs_space):

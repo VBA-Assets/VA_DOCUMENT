@@ -2,30 +2,42 @@
 
 メインの画面（app.MainWindow）の部品（mixin）。
 """
+import os
 import re
+import subprocess
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from . import APP_NAME, config, errors, images, naiyou, printing, vamd
-from .dialogs import ChangedOutsideDialog, MissingDialog, NaiyouDialog, PrintDialog
-from .doctypes import PAGE_NUMBER_LABELS, PAGE_NUMBER_NONE
+from . import APP_NAME, config, editing, errors, images, naiyou, printing, vamd
+from .busy import busy
+from .dialogs import InUseDialog, MissingDialog, NaiyouDialog, PrintDialog, SheetsMissingDialog, VamdMissingDialog
+from .doctypes import PAGE_NUMBER_LABELS, PAGE_NUMBER_NONE, TABLE_SHEET, TEXT_SHEET
 from .document import image_mark
-from .pdfwriter import FontNotEmbeddable
+from .fonts import FontNotEmbeddable
 from .pseudonym import TOKEN_RE
 from .recover import PdfMismatch
+from .opening import OtherFileMissing, SheetsMissing
+from .table import tablefile
 
-# ［開く］の画面のファイルの種類。最初のものが既定。開けるものをまとめて出し、Excel など開けないファイル
+# ［開く］の画面のファイルの種類。最初のものが既定。開けるものをまとめて出し、開けないファイル
 # （テキストとして読むと文字化けする）は出さない（2026-10-27 班長決定。「すべてのファイル」を既定にする案と比べた）。
 # Word の文書（.docx）は Ver420 から（2026-11-24 班長指示。古い形式の .doc は開けない）
 OPEN_FILETYPES = [
-    ("開けるファイル（構文ファイル・書式付きファイル・Word の文書・テキスト・マークダウン）",
-     f"*{vamd.EXTENSION} *.pdf *.docx *.txt *.md"),
+    ("開けるファイル（構文ファイル・書式付きファイル・Word の文書・Excel・CSV・テキストファイル・マークダウン）",
+     f"*{vamd.EXTENSION} *.pdf *.docx *.xlsx *.xlsm *.csv *.tsv *.txt *.md"),
     ("VA Document（構文ファイル・書式付きファイル）", f"*{vamd.EXTENSION} *.pdf"), ("Word の文書", "*.docx"),
-    ("テキスト・マークダウン", "*.txt *.md"), ("すべてのファイル", "*.*")]
+    ("Excel・CSV・TSV", "*.xlsx *.xlsm *.csv *.tsv"), ("テキストファイル・マークダウン", "*.txt *.md"),
+    ("すべてのファイル", "*.*")]
 
 
+# 開けない古い形式のファイルの、拡張子と知らせ
+OLD_FORMATS = {
+    ".doc": "古い形式の Word の文書（.doc）は開けません。Word で開き、［名前を付けて保存］で「Word 文書（*.docx）」を選んで"
+            "保存し直してから、開いてください。",
+    tablefile.OLD_EXCEL_EXTENSION: "古い形式の Excel のファイル（.xls）は開けません。Excel で開き、［名前を付けて保存］で .xlsx の"
+                                   "形式にしてから、開いてください。"}
 # エクスプローラーから落として開けるファイルの拡張子（［開く］の「開けるファイル」と同じ）
-DROP_SUFFIXES = (vamd.EXTENSION, ".pdf", ".docx", ".txt", ".md")
+DROP_SUFFIXES = (vamd.EXTENSION, ".pdf", ".docx", ".txt", ".md") + tablefile.EXTENSIONS + tablefile.EXCEL_EXTENSIONS
 # 落としたファイルの一覧（tkdnd の文字列。空白を含むパスは {} で囲まれる）
 _DROP_PATH_RE = re.compile(r"\{([^}]*)\}|(\S+)")
 
@@ -45,19 +57,25 @@ class FileMixin:
         <<Drop>> を結び付けられない）。tkinterdnd2 がない・読めないとき（ソースから使う Mac など）は、落とせないだけで、
         ほかは変わらない。落とせるようにできたら True。"""
         try:
-            from tkinterdnd2 import DND_FILES, TkinterDnD
+            from tkinterdnd2 import TkinterDnD
             TkinterDnD._require(self)
             for w in widgets:
-                w.drop_target_register(DND_FILES)
-                w.dnd_bind("<<Drop>>", self._on_file_drop)
+                self._accept_drop(w)
         except Exception:
             return False
         return True
 
+    def _accept_drop(self, widget):
+        from tkinterdnd2 import DND_FILES
+        widget.drop_target_register(DND_FILES)
+        widget.dnd_bind("<<Drop>>", self._on_file_drop)
+
     def _on_file_drop(self, event):
         # 落とす操作が終わってから開く（落としている間に確認の画面を出すと、エクスプローラーが待たされる）
         at = self._drop_index(event)
-        self.after(0, lambda: self.open_dropped(dropped_paths(event.data), at))
+        paths = dropped_paths(event.data)
+        cell = (event.x_root, event.y_root) if event.widget is self.table_pane.grid.body else None
+        self.after(0, lambda: self.open_dropped(paths, at, cell))
         return event.action
 
     def _drop_index(self, event):
@@ -71,13 +89,17 @@ class FileMixin:
             return None
         return self.text.index(f"@{x},{y}")
 
-    def open_dropped(self, paths, at=None):
+    def open_dropped(self, paths, at=None, cell=None):
         """落としたファイルを開く（［開く］と同じ。保存していない変更があれば、先に尋ねる）。開くのは1つだけで、
-        2つ以上・フォルダ・開けない種類（Excel・古い形式の Word〔.doc〕など。テキストとして読むと文字化けする）は開かずに
+        2つ以上・フォルダ・開けない種類（古い形式の Word〔.doc〕など。テキストとして読むと文字化けする）は開かずに
         知らせる。落としたファイルがすべて画像のファイルなら、開かずに画像として入れる（いくつでもよい。at は、エディターに
-        落としたときの落とした所。image_ops.drop_pictures。2026-12-06 班長指摘「図のドラッグアンドドロップができない」）。"""
+        落としたときの落とした所。image_ops.drop_pictures。2026-12-06 班長指摘「図のドラッグアンドドロップができない」）。
+        テーブルのシートでは、最初の1つを図として入れる（cell は、表に落としたときの画面の位置）。"""
         if paths and all(images.is_image_path(p) and not Path(p).is_dir() for p in paths):
-            self.drop_pictures(paths, at)
+            if self.table_active():
+                self.table_pane.drop_picture(paths[0], cell is not None, *(cell or (0, 0)))
+            else:
+                self.drop_pictures(paths, at)
             return
         if len(paths) != 1:
             messagebox.showinfo(APP_NAME, "開くファイルを1つだけ落としてください。", parent=self)
@@ -85,7 +107,8 @@ class FileMixin:
         path = Path(paths[0])
         if path.is_dir() or path.suffix.lower() not in DROP_SUFFIXES:
             messagebox.showinfo(APP_NAME, f"このファイルは開けません：{path.name}\n開けるのは、構文ファイル（{vamd.EXTENSION}）・"
-                                "書式付きファイル（.pdf）・Word の文書（.docx）・テキスト（.txt）・マークダウン（.md）です。",
+                                "書式付きファイル（.pdf）・Word の文書（.docx）・Excel（.xlsx・.xlsm）・CSV・TSV・"
+                                "テキストファイル（.txt）・マークダウン（.md）です。",
                                 parent=self)
             return
         if not self._confirm_discard():
@@ -100,20 +123,12 @@ class FileMixin:
             self.open_path(Path(path))
 
     def open_path(self, path):
+        old = OLD_FORMATS.get(path.suffix.lower())
+        if old is not None:
+            messagebox.showinfo(APP_NAME, old, parent=self)
+            return
         try:
-            suffix = path.suffix.lower()
-            if suffix == vamd.EXTENSION:
-                result = self._open_vamd(path)
-            elif suffix == ".pdf":
-                result = self.session.open_pdf(path)
-            elif suffix == ".docx":
-                result = self.session.open_docx(path)
-            elif suffix == ".doc":
-                messagebox.showinfo(APP_NAME, "古い形式の Word の文書（.doc）は開けません。Word で開き、［名前を付けて保存］で"
-                                    "「Word 文書（*.docx）」を選んで保存し直してから、開いてください。", parent=self)
-                return
-            else:
-                result = self.session.open_text(path)
+            result = self._read_document(path)
         except vamd.NoSeparator as e:
             self.errors.record(e, "開く")
             messagebox.showerror(APP_NAME, f"構文ファイルとして読めません。\n{e}", parent=self)
@@ -128,18 +143,62 @@ class FileMixin:
             self.errors.record(result.error, "PDF の読み取り")      # 字だけを取り出して開いた（型と場所だけを残す）
         text = result.text
         if result.unresolved:
-            answers = MissingDialog(self, self.session, result).answers
+            answers = MissingDialog(self, result).answers
             text = self.session.resolve(answers)
-        self._load_text(text)
-        if self.preview_shown():
-            self._layout_pages(keep=False)     # 開いた文書は、1ページ目の上から表示する（隠していれば、出したときに並べる）
+        with busy(self):
+            self._load_text(text)
+            if self.preview_shown():
+                self._layout_pages(keep=False)     # 開いた文書は、1ページ目の上から表示する（隠していれば、出したときに並べる）
         for m in result.messages:
             messagebox.showinfo(APP_NAME, m, parent=self)
-        self.status.configure(text=f"開きました：{path.name}")
+        self.status.configure(text=f"開きました：{path.name}{result.note}")
+
+    def _read_document(self, path):
+        """ファイルを、種類に合わせて session に開く。OpenResult を返す（やめたら None）。"""
+        suffix = path.suffix.lower()
+        if suffix == vamd.EXTENSION:
+            return self._open_vamd(path)
+        if suffix == ".pdf":
+            return self._open_pdf(path)
+        s = self.session
+        open_ = (s.open_docx if suffix == ".docx" else s.open_table if suffix in tablefile.EXTENSIONS
+                 else s.open_excel if suffix in tablefile.EXCEL_EXTENSIONS else s.open_text)
+        with busy(self):
+            return open_(path)
+
+    def _open_shared(self, open_):
+        """文書を開く（open_(access=…, lost=…) を呼ぶ）。一部のシートの構文ファイルが見つからないとき・ほかで編集中のときは、どうするかを
+        尋ねてから開く。開かなければ None。"""
+        chosen = {}
+        while True:
+            try:
+                with busy(self):
+                    return open_(**chosen)
+            except SheetsMissing as e:
+                key, answer = "lost", SheetsMissingDialog(self, e).result
+            except editing.InUse as e:
+                key, answer = "access", InUseDialog(self, e).result
+            if answer is None:
+                return None
+            chosen[key] = answer
+
+    def _open_pdf(self, path):
+        try:
+            return self._open_shared(lambda **how: self.session.open_pdf(path, **how))
+        except OtherFileMissing:
+            pass
+        choice = VamdMissingDialog(self, path.name, self.cfg.vamd_folder).result
+        if choice == "new":
+            with busy(self):
+                return self.session.open_pdf(path, False)
+        chosen = self.ask_other_file("vamd") if choice else None
+        if chosen is None:
+            return None
+        return self._open_shared(lambda **how: self.session.open_pdf(path, chosen, **how))
 
     def _open_vamd(self, path):
         try:
-            return self.session.open_vamd(path)
+            return self._open_shared(lambda **how: self.session.open_vamd(path, **how))
         except FileNotFoundError:
             pass
         choice = messagebox.askyesnocancel(
@@ -151,8 +210,9 @@ class FileMixin:
             pdf = self.ask_other_file("pdf")
             if pdf is None:
                 return None
-            return self.session.open_vamd(path, pdf)
-        return self.session.open_vamd(path, False)
+        else:
+            pdf = False
+        return self._open_shared(lambda **how: self.session.open_vamd(path, pdf, **how))
 
     def ask_other_file(self, kind):
         """相手のファイル（kind が "pdf" なら書式付きファイル、"vamd" なら構文ファイル）が見つからないとき、選んで
@@ -164,9 +224,13 @@ class FileMixin:
 
     def _confirm_discard(self):
         """保存していない変更があれば、保存するかを尋ねる。続けてよければ True。"""
+        self.commit_cell()
         text = self.real_text()
         if not self.session.is_modified(text):
             return True
+        if self.session.read_only:
+            return messagebox.askokcancel(APP_NAME, "閲覧だけで開いているので、変更は保存できません。変更を捨てて、続けますか？",
+                                          default=messagebox.CANCEL, parent=self)
         answer = messagebox.askyesnocancel(APP_NAME, "保存していない変更があります。保存しますか？", parent=self)
         if answer is None:
             return False
@@ -186,28 +250,54 @@ class FileMixin:
         self.status.configure(text="文書を閉じました。新しい文書です。")
         return True
 
-    def on_save(self, check_outside=True, allow_unknown=False):
+    def _refuse_view_only(self):
+        """閲覧だけで開いた文書なら、保存できないことを知らせて True を返す。"""
+        if self.session.read_only:
+            messagebox.showinfo(APP_NAME, "閲覧だけで開いているので、保存できません。\n"
+                                "編集するときは、編集している人が閉じてから、開き直してください。", parent=self)
+        return self.session.read_only
+
+    def _stop_if_saved_elsewhere(self):
+        """開いた後に、ほかの人が文書を保存し直していれば、知らせて、最新のものを開き直すかを尋ねる（上書きすると、相手の直しが
+        消えるため。設計書の5.6。2026-12-14 班長決定）。保存し直されていれば True（保存・取り込みをやめる）。"""
+        version = self.session.saved_elsewhere()
+        if version is None:
+            return False
+        if messagebox.askyesno(APP_NAME, "この文書は、開いた後に、ほかの人（またはほかのパソコン）に保存し直されています"
+                               f"（開いた版 {self.session.version}、今の版 {version}）。\n"
+                               "上書きすると相手の直しが消えるので、保存できません。\n\n"
+                               "最新のものを開き直しますか？\n"
+                               "（この画面で直した所は消えます。要る所は、［いいえ］を押し、コピーして控えてから開き直してください）",
+                               icon=messagebox.WARNING, default=messagebox.NO, parent=self):
+            self.open_path(self.session.pdf_path)
+        return True
+
+    def on_save(self, taken=(), allow_unknown=False):
         """PDF と構文ファイルを、同じ版で保存する。保存できたら True。
 
         構文ファイルが外で書き換えられていれば（テキストエディターで直した、AI の回答を上書き保存した、など）、
-        黙って上書きせず、取り込むか・上書きするかを尋ねる（2026-10-23 班長了承）。
+        黙って上書きせず、取り込むか・上書きするかを尋ねる（2026-10-23 班長了承）。taken の番号のシートは、外で書き換えられた
+        中身を取り込んだところなので、尋ねない。
         エディターは常に仮名で、見えているものがそのまま構文ファイルに書かれるので、保存の前の確認画面
         （構文ファイルに書く中身の確認）は出さない（2026-10-24 班長決定）。
         """
-        text = self.real_text()
-        if check_outside and self.session.vamd_changed_outside():
-            choice = ChangedOutsideDialog(self, at_save=True).result
+        self.commit_cell()
+        if self._refuse_view_only() or self._stop_if_saved_elsewhere():
+            return False
+        changed = [s for s in self.session.outside_sheets() if s.number not in taken]
+        if changed:
+            choice = self._ask_outside(changed, at_save=True)
             if choice is None:
                 return False
             if choice == "import":
-                return self._import_outside()
+                return self._import_outside(changed, taken)
+        text = self.real_text()
         pdf = self.session.pdf_path
         if pdf is None:
             pdf = self._ask_pdf_path()
             if pdf is None:
                 return False
-        text = self._guard_tokens(text, allow_unknown)
-        if text is None:
+        if not self._guard_tokens(text, allow_unknown):
             return False
         if not self._check_released(text):
             return False
@@ -215,8 +305,11 @@ class FileMixin:
             return False
         if self.session.settings.doc_type == naiyou.DOC_TYPE and not self._check_naiyou(text):
             return False
+        if not self._check_overwrite():
+            return False
         try:
-            self.session.save(text, pdf)
+            with busy(self):
+                self.session.save(None, pdf)        # 今のシートの文章は、上の確かめでシートに入れてある
         except PermissionError as e:
             self.errors.record(e, "保存")
             messagebox.showerror(APP_NAME, f"PDF を保存できませんでした。PDF をほかのソフトで開いていれば、閉じてから"
@@ -231,6 +324,16 @@ class FileMixin:
         self.status.configure(text=f"版 {self.session.version} を保存しました。書式付き（PDF）：{self.session.pdf_path.name}　"
                                    f"構文（VAMD）：{self.session.vamd_path.name}")
         return True
+
+    def _check_overwrite(self):
+        """ほかの場所から開いた構文ファイルを、設定の保存場所に保存するとき、同じ文書の構文ファイルが既にあれば、上書きしてよいかを
+        尋ねる（2026-12-15）。保存してよければ True。"""
+        names = [p.name for p in self.session.save_overwrites()]
+        return not names or messagebox.askokcancel(
+            APP_NAME, "構文ファイルの保存場所に、同じ文書の構文ファイルが既にあります：\n"
+            f"{'、'.join(names)}\n\n"
+            "保存すると、今の画面の内容で上書きします。よろしいですか？", icon=messagebox.WARNING,
+            default=messagebox.CANCEL, parent=self)
 
     def _check_released(self, text):
         """仮名化を解除した語・変える前の元の語が、構文ファイル（AI に渡すもの）に実名のまま残っていれば知らせ、
@@ -248,8 +351,15 @@ class FileMixin:
                                "このまま保存しますか？", parent=self):
             self.session.accept_released(found)
             return True
-        # 最初に残っている所を選んで見せる（エディターは仮名なので、残った語はエディターにもそのままある）
+        # 最初に残っている所を、そのシートを出して、選んで見せる（中身は記号入りなので、残った語はそのままある）
         word = next(iter(found))
+        at = next((k for k, s in enumerate(self.session.sheets) if word in s.body()), None)
+        if at is None:
+            return False                            # シートの名前にある
+        self.show_sheet(at)
+        if self.table_active():
+            self.table_pane.select_text(word)
+            return False
         first = self.text.search(word, "1.0", stopindex="end", elide=True)     # 隠した記号の中も探す（marks_view）
         if first:
             self.text.tag_remove("sel", "1.0", "end")
@@ -267,6 +377,9 @@ class FileMixin:
         if not missing:
             return True
         names = "、".join(f"[IMAGE {n}]" for n in missing)
+        self.show_sheet(next(k for k, s in enumerate(self.session.sheets) if missing[0] in s.image_numbers()))
+        if self.table_active():
+            self.table_pane.select_text(f"[IMAGE {missing[0]}]")
         for k, line in enumerate(self.raw_text().split("\n")):
             mark = image_mark(line)
             if mark and mark[0] == missing[0]:
@@ -283,45 +396,56 @@ class FileMixin:
     def _check_naiyou(self, text):
         """内容証明なら、保存する前に VA内容証明郵便と同じ字数・行数のチェックをする（2026-10-24 班長指示）。
         ページ番号が「なし」でなければ「なし」にして知らせる（VA内容証明郵便がヘッダー・フッターを消すのと同じ）。
-        超えた所があれば、エディターのカーソルをその行に動かし、保存するかを尋ねる。保存してよければ True。"""
+        超えた所があれば、エディターのカーソルをその行に動かし、保存するかを尋ねる。テーブルのシートがあれば、内容証明の書式に
+        合わないことを知らせて尋ねる（Ver500）。保存してよければ True。"""
         if self.session.settings.page_number != PAGE_NUMBER_NONE:
             self.page_number_box.set(PAGE_NUMBER_LABELS[PAGE_NUMBER_NONE])
             self.on_settings_changed()
             messagebox.showinfo(APP_NAME, "内容証明にはページ番号を付けないため、ページ番号を「なし」にしました。",
                                 parent=self)
-        ts, lines = self.session.typeset(text)
-        problem = naiyou.check(ts, lines)
-        if problem is None:
-            return True
-        hit = self.session.layout_map.hit(problem.page - 1, problem.x, problem.y)
-        if hit is not None:
-            self._move_cursor(*hit)
-        return NaiyouDialog(self, problem).ok
+        with busy(self):
+            self.session.compose(text)
+        for at, s in enumerate(self.session.sheets):
+            problem = naiyou.check(s.made.ts, s.made.lines) if s.kind == TEXT_SHEET else None
+            if problem is None:
+                continue
+            self.show_sheet(at)
+            hit = self.session.layout_map.hit(problem.page - 1, problem.x, problem.y)
+            if hit is not None:
+                self._move_cursor(*hit)
+            if not NaiyouDialog(self, problem.message() + "\n\nテキストのカーソルを、その行に動かしました。").ok:
+                return False
+            break
+        tables = [f"「{self.session.sheet_name(s)}」" for s in self.session.sheets if s.kind == TABLE_SHEET]
+        return not tables or NaiyouDialog(self, f"テーブルのシートがあります：{'、'.join(tables)}\n"
+                                          f"テーブルは、内容証明の書式（1行 {naiyou.MAX_CHARS} 字・1枚 {naiyou.MAX_LINES} 行まで）に合いません。").ok
 
     def _guard_tokens(self, text, allow_unknown=False):
-        """保存する実名の文章に、構文ファイルの区切りの行や、仮名化した語にない記号が残っていないかを確かめる。
+        """保存する文書（text は今のシートの実名の文章）に、構文ファイルの区切りの行や、仮名化した語にない記号が残っていないかを
+        確かめる。
 
         区切りの行があれば保存しない（仮名の文章が紛れ込んでいる）。仮名化した語にない記号（AI が作った〔人名Ｃ〕など）
         があれば、PDF に記号のまま出ることを知らせて、保存するかを尋ねる（仮名化した語の記号は、実名に戻してある）。
-        返すのは保存する文章（やめたら None）。allow_unknown なら尋ねない（AI の回答の取り込みで、すでに知らせているため）。
+        保存してよければ True。allow_unknown なら尋ねない（AI の回答の取り込みで、すでに知らせているため）。
         """
-        if vamd.has_separator(text):
+        self.session.put_text(text)
+        self.session.pseudonymize_sheets()
+        sheets = [self.session.dictionary.restore(s.body())[0] for s in self.session.sheets]
+        if any(vamd.has_separator(t) for t in sheets):
             messagebox.showerror(APP_NAME, "実名の文章の中に、構文ファイルの区切りの行（==== VA Document …）があります。"
                                  "仮名の文章が紛れ込んでいるおそれがあるため、保存しません。\n\n"
                                  "AI の回答を Ctrl+V で貼り付けた場合は、Ctrl+Z で貼り付ける前に戻してから、"
                                  "「AI 連携」の［貼り付け］で取り込んでください（区切りの行を外し、文書ID と版を確かめ、"
                                  "記号を実名に戻して、変わった段落に印を付けます）。\n"
                                  "そうでない場合は、区切りの行とその上（AI への指示）を消してから保存してください。", parent=self)
-            return None
-        unknown = list(dict.fromkeys(m.group(0) for m in TOKEN_RE.finditer(text)))
+            return False
+        unknown = list(dict.fromkeys(m.group(0) for t in sheets for m in TOKEN_RE.finditer(t)))
         if not unknown or allow_unknown:
-            return text
-        if not messagebox.askyesno(APP_NAME, "仮名化する語の一覧にない記号があります（AI が作った記号など）：\n"
+            return True
+        return messagebox.askyesno(APP_NAME, "仮名化する語の一覧にない記号があります（AI が作った記号など）：\n"
                                    + "、".join(unknown) + "\n\nこのまま保存すると、PDF には記号のまま出ます。"
-                                   "元の語が分かれば、エディターで直すか、元の語を選んで仮名化してください。\n"
-                                   "このまま保存しますか？", parent=self):
-            return None
-        return text
+                                   "元の語が分かれば、記号を直すか、元の語を選んで仮名化してください。\n"
+                                   "このまま保存しますか？", parent=self)
 
     def _ask_pdf_path(self):
         # 画面の題は、画面の「書式付き（PDF）ファイル」の呼び方にそろえる（2026-10-26 班長指示）
@@ -337,6 +461,21 @@ class FileMixin:
                 continue
             return path
 
+    def on_open_folder(self):
+        """［フォルダーを開く］：PDF の保存先をエクスプローラー（Mac では Finder）で開き、その PDF を選んだ状態にする
+        （2026-12-14 班長決定）。"""
+        path = os.path.abspath(self.session.pdf_path)
+        if not os.path.exists(path):
+            messagebox.showwarning(APP_NAME, f"書式付きファイル（PDF）が見つかりません。移したか、名前を変えた可能性があります。\n{path}",
+                                   parent=self)
+            return
+        try:
+            # explorer は、パスだけを " " で囲んだ形でないと、空白や「,」のあるパスを正しく読まない
+            subprocess.Popen(f'explorer /select,"{path}"' if os.name == "nt" else ["open", "-R", path])
+        except OSError as e:
+            self.errors.record(e, "フォルダーを開く")
+            messagebox.showerror(APP_NAME, f"フォルダーを開けませんでした。\n{errors.describe(e)}", parent=self)
+
     def on_print(self):
         """印刷の画面で選んだページを、プリンターに実際のサイズ（A4）で印刷する。保存していない変更があれば、先に保存する
         （印刷したものと、保存した書式付きファイル〔PDF〕が違わないように。2026-10-26 班長指示。それまでは保存しなくても
@@ -349,6 +488,7 @@ class FileMixin:
             messagebox.showinfo(APP_NAME, "この PC では、VA Document から印刷できません。保存した PDF を開いて印刷してください。",
                                 parent=self)
             return
+        self.commit_cell()
         text = self.real_text()
         saved = ""
         if self.session.is_modified(text):
@@ -357,10 +497,11 @@ class FileMixin:
             text = self.real_text()
             # 保存したことは、印刷の知らせと一緒に下の欄に出す（印刷の途中の知らせで上書きされるため。2026-10-26 班長指摘）
             saved = f"版 {self.session.version} を保存し、"
-        elif self._guard_tokens(text) is None:
+        elif not self._guard_tokens(text):
             return
         try:
-            data = self.session.preview_pdf(text)
+            with busy(self):
+                data = self.session.preview_pdf(text)
         except Exception as e:
             self.errors.record(e, "印刷")
             messagebox.showerror(APP_NAME, f"印刷するページを組めませんでした。\n{errors.describe(e)}", parent=self)
@@ -373,28 +514,20 @@ class FileMixin:
             return
         name, mode, copies, page_list = choice
         self._last_printer = name
-        try:
-            hdc = printing.make_dc(name, mode, copies)
-        except printing.PrintError as e:
-            self.errors.record(e, "印刷")
-            messagebox.showerror(APP_NAME, f"印刷できませんでした。\n{errors.describe(e)}", parent=self)
-            return
 
         def progress(done, total):
             self.status.configure(text=f"印刷しています（{done} / {total} ページ）…")
             self.update_idletasks()
-        self.configure(cursor="watch")
         try:
             # 印刷の文書の名前は、Word と同じく PDF のファイル名（保存していなければ「VA Document」）。
             # 2026-10-23 班長決定（文書ID にしていたが、Microsoft Print to PDF で作った PDF の題名にもなるため改めた）
             doc_name = self.session.pdf_path.stem if self.session.pdf_path else APP_NAME
-            n = printing.print_pdf(data, hdc, doc_name, page_list, progress=progress)
+            with busy(self):
+                n = printing.print_pdf(data, name, doc_name, mode, copies, page_list, progress=progress)
         except (printing.PrintError, OSError) as e:
             self.errors.record(e, "印刷")
             messagebox.showerror(APP_NAME, f"印刷できませんでした。\n{errors.describe(e)}", parent=self)
             self.status.configure(text="印刷できませんでした。")
             return
-        finally:
-            self.configure(cursor="")
         self.status.configure(text=f"{saved}{n} ページをプリンターに送りました。")
 

@@ -3,13 +3,16 @@ from pathlib import Path
 
 import pytest
 
+from reopencheck import rebuild_dictionary
+
 from va_document import vamd
 from va_document.doctypes import DOC_TYPES, PAGE_NUMBER_TOP_RIGHT, doc_type_for
 from va_document.document import parse
 from va_document.layout import Typesetter
 from va_document.pdfwriter import write_pdf
 from va_document.pseudonym import Dictionary
-from va_document.recover import PdfMismatch, rebuild_dictionary, recover
+from va_document.pdftext import pdf_chars
+from va_document.recover import PdfMismatch, Source, recover
 
 DATA = Path(__file__).parent / "data"
 TRIAL = DATA / "AI往復試験"
@@ -27,7 +30,7 @@ def test_doc_id():
 def test_build_and_read_back(tmp_path):
     settings = vamd.Settings("Keiyaku1", PAGE_NUMBER_TOP_RIGHT)
     text = vamd.build("K7Q29XMD", 3, settings, ":=: 契約書\n# 目的\n〔人名Ａ〕は、\n\n")
-    sep = "==== VA Document 文書ID K7Q29XMD 版 3 種類 契約書1（法令型） ページ番号 右上 行番号 なし 番号1字 なし ===="
+    sep = "==== VA Document 文書ID K7Q29XMD 版 3 種類 契約書1（法令型） ページ番号 右上 行番号 なし 番号1字 なし ページ番号連続 あり 見出し番号連続 なし 目次全シート あり シート 1 順 1/1 内容 テキスト ===="
     assert sep in text.splitlines()
     path = tmp_path / "K7Q29XMD.vamd"
     vamd.write_file(path, text)
@@ -262,7 +265,7 @@ def test_rebuild_rejects_other_pdf(tmp_path):
 def test_recover_reports_missing_when_word_cannot_be_found(tmp_path):
     real = ["# 認否", "甲野太郎の主張は争う。"]
     _, pdf, content = save_pair(tmp_path, real)
-    r = recover(content.body + ["〔人名Ｚ〕の陳述書"], pdf, DOC_TYPES["Saiban"])
+    r = recover(Source(content.body + ["〔人名Ｚ〕の陳述書"], DOC_TYPES["Saiban"]), pdf_chars(pdf, units=True))
     assert r.found["〔人名Ａ〕"] == "甲野太郎"
     assert not r.exact
 
@@ -281,7 +284,7 @@ def test_prompt_allows_table_changes_on_request():
     assert "2行目のすべての列の - を = にする" in vamd.PROMPT
 
 
-@pytest.mark.parametrize("mark", ["[TOC]", "[TOC:1]"])
+@pytest.mark.parametrize("mark", ["[TOC]", "[TOC:1]", "->2 [TOC]"])
 def test_rebuild_with_toc(tmp_path, mark):
     """目次（見出しが2回、PDF に出る）があっても、突き合わせで記号の元の語が求まる。"""
     real = [":=: 準備書面", mark, "<<<", "# 甲野太郎の主張について", "甲野太郎は、乙山商事株式会社と契約した。",
@@ -430,11 +433,11 @@ def test_rebuild_with_one_width_numbers(tmp_path):
 def test_ai_marker_lines_are_dropped():
     """AI の画面が回答に混ぜた内部の目印の行（2026-10-25 の往復試験で claude.ai が混ぜた「<?thinking_complete?>」）は、
     読み込むときに除き、除いた行を返す（2026-10-25 班長決定）。本文の中の <?…?> や、字のある行は除かない。"""
-    c = answer(["--: 以上", "<?thinking_complete?>", "  <?x-y.z?>  ", "<<<=", "本文に<?thinking_complete?>と書いた",
+    c = answer(["--: 以上", "<?thinking_complete?>", "  <?x-y.z?>  ", "<<<", "本文に<?thinking_complete?>と書いた",
                 "<?thinking_complete?> 字のある行"])
-    assert c.body == ["--: 以上", "<<<=", "本文に<?thinking_complete?>と書いた", "<?thinking_complete?> 字のある行"]
+    assert c.body == ["--: 以上", "<<<", "本文に<?thinking_complete?>と書いた", "<?thinking_complete?> 字のある行"]
     assert c.dropped == ["<?thinking_complete?>", "<?x-y.z?>"]
-    r = vamd.review(c, "K7Q29XMD", 3, ["--: 以上", "<<<=", "本文に<?thinking_complete?>と書いた",
+    r = vamd.review(c, "K7Q29XMD", 3, ["--: 以上", "<<<", "本文に<?thinking_complete?>と書いた",
                                        "<?thinking_complete?> 字のある行"], make_dictionary())
     assert not r.changes and not r.changed_lines
 

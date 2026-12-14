@@ -99,8 +99,3 @@ def from_file(path):
 def natural_chars(picture, pitch):
     """画像を SCREEN_DPI で置いたときの幅を、字数に切り上げたもの（入れるときの幅）。"""
     return max(1, math.ceil(picture.width * 72 / SCREEN_DPI / pitch - 1e-6))
-
-
-def open_image(picture):
-    """Picture を Pillow の画像として開く（確認表示の試験などに使う）。"""
-    return Image.open(io.BytesIO(picture.data))

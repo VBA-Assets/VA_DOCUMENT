@@ -37,3 +37,33 @@ def _no_copied_files(monkeypatch):
     （ファイルがあれば字より先に読むため。2026-12-06）。試すときは、試験の中で True に差し替える。"""
     from va_document import clipboard
     monkeypatch.setattr(clipboard, "has_files", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_modal_dialogs(monkeypatch):
+    """試験で差し替えていない知らせ・ファイルを選ぶ画面が出そうになったら、止まらずに試験を失敗にする（閉じる人がいないので、
+    出ると試験全体がそこで止まる。2026-12-14）。"""
+    from tkinter import commondialog
+
+    def show(self, **options):
+        raise AssertionError(f"差し替えていない画面が出た：{self.options.get('message') or self.options.get('title')}")
+    monkeypatch.setattr(commondialog.Dialog, "show", show)
+
+
+@pytest.fixture(scope="session")
+def main_window(tmp_path_factory):
+    """文書の画面（隠したまま。test_app.py と tests/table が使う）。Tk は試験の全体で1つだけ作る（Windows の Python では、Tk を何度も
+    作り直すと、まれに初期化に失敗する。標準 02「テスト」）。"""
+    import tkinter as tk
+    from va_document import app, config, diagnostics
+    try:
+        w = app.MainWindow(cfg=config.AppConfig(vamd_folder="未使用", nav_visible=False))
+    except tk.TclError as e:
+        if os.name == "nt":          # Windows では、画面の試験がとばされたまま「通った」ことにしない
+            raise
+        pytest.skip(f"画面を表示できない環境（{e}）")
+    w.withdraw()
+    # 誤りの記録も、班長の %APPDATA% には書かない
+    w.errors = diagnostics.ErrorLog(tmp_path_factory.mktemp("errors") / "errors.json")
+    yield w
+    w.destroy()

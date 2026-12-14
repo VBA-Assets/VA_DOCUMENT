@@ -49,6 +49,9 @@ class RibbonGroup(ttk.Frame):
         self.expanded = False     # grow のボタンを大きくしているか
         self.widths = None        # {大きいか: 組の幅}。ボタンを足したら測り直す（Ribbon.reflow）
         self._small_height = None  # 小さいボタンの高さ（大きいボタンのある組の行の高さ。_place）
+        self.kind = None          # どの種類のシートで出す組か（None なら、いつも。Ribbon.show_kind）
+        self._hidden = set()      # 出していない部品（set_shown）
+        self._known_widths = {}   # 出していない部品の組 → そのときの widths（シートを切り替えるたびに測り直さない）
 
     def _images(self, text, icon, large):
         """ボタンのアイコンの指定。icon を省けば、ボタンの字（改行を除く）から BUTTON_ICONS で引く。"""
@@ -97,6 +100,19 @@ class RibbonGroup(ttk.Frame):
         self._place()
         return widget
 
+    def set_shown(self, widget, shown):
+        """組の中の部品 widget を出す・隠す（「レイアウト」の、シートの種類で違うもの）。"""
+        if shown != (widget in self._hidden):
+            return
+        self._known_widths[frozenset(self._hidden)] = self.widths
+        if shown:
+            self._hidden.remove(widget)
+        else:
+            self._hidden.add(widget)
+            widget.grid_remove()
+        self.widths = self._known_widths.get(frozenset(self._hidden))
+        self._place()
+
     def set_expanded(self, expanded):
         """grow のボタンを大きく（expanded）するか、小さくするかを決めて置き直す。"""
         if expanded != self.expanded:
@@ -107,6 +123,8 @@ class RibbonGroup(ttk.Frame):
         """小さいボタンだけのときの列：[("small", [(部品, grow)]) か (種類, 部品)]。"""
         columns, current = [], None
         for kind, widget, grow in self._items:
+            if widget in self._hidden:
+                continue
             if kind == "break":
                 current = None
             elif kind == "small":
@@ -196,13 +214,28 @@ class Ribbon(ttk.Frame):
         self._min_height = 0
         self._measuring = False
         self.expanded = False     # grow のボタンを大きくしているか（組のすべてで同じ）
+        self.kind = None          # 出しているシートの種類（show_kind）
         self.bind("<Configure>", lambda e: self.reflow(e.width))
 
-    def group(self, title):
+    def group(self, title, kind=None, before=None):
+        """組を足す。kind は、その組を出すシートの種類（None なら、いつも出す）。before は、すぐ右に来る組（省けば右の端に足す）。"""
         g = RibbonGroup(self, title, self.icons, self.prefix)
-        self.groups.append(g)
+        g.kind = kind
+        self.groups.insert(len(self.groups) if before is None else self.groups.index(before), g)
         self.reflow(self.winfo_width())
         return g
+
+    def shown_groups(self):
+        return [g for g in self.groups if g.kind is None or g.kind == self.kind]
+
+    def show_kind(self, kind):
+        """シートの種類 kind で使う組だけを出す。"""
+        self.kind = kind
+        for g in self.groups:
+            if g.kind is not None and g.kind != kind:
+                g.grid_forget()
+        self._layout = None
+        self.reflow(self.winfo_width())
 
     def set_min_height(self, height):
         """段の高さを height 画素以上にする（別に置いた組と高さをそろえ、組の名前の下端をそろえるため）。"""
@@ -214,7 +247,7 @@ class Ribbon(ttk.Frame):
         """組ごとに、grow のボタンを大きくしたときと小さくしたときの幅を測る（測る間の Configure では置き直さない）。"""
         self._measuring = True
         try:
-            for g in self.groups:
+            for g in self.shown_groups():
                 if g.widths is None:
                     current, widths = g.expanded, {}
                     for expanded in (True, False):
@@ -237,9 +270,9 @@ class Ribbon(ttk.Frame):
             expanded = False
         else:
             self._measure()
-            expanded = sum(g.widths[True] for g in self.groups) <= width
+            expanded = sum(g.widths[True] for g in self.shown_groups()) <= width
         rows, used = [[]], 0
-        for g in self.groups:
+        for g in self.shown_groups():
             w = g.widths[expanded] if g.widths else g.winfo_reqwidth()
             if rows[-1] and used + w > width:
                 rows.append([])
@@ -251,7 +284,7 @@ class Ribbon(ttk.Frame):
             return
         self._layout = layout
         self.expanded = expanded
-        for g in self.groups:
+        for g in self.shown_groups():
             g.set_expanded(expanded)
         # 段ごとに枠を分け、組を左から詰めて置く（1つの表に段と列で置くと、2段目の組が1段目の同じ列の幅に
         # 広げられ、組の間が空いた。2026-10-25 班長指摘）

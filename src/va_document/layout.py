@@ -7,14 +7,15 @@
 import math
 import unicodedata
 from dataclasses import dataclass, field, replace
+from typing import NamedTuple
 
-from .document import BLANK, BULLET, CENTER, FOOTER, HEADER, HEADING, IMAGE, NUMBER, PAGE_BREAK, RIGHT, SECTION_BREAK
+from .document import BLANK, BULLET, CENTER, FOOTER, HEADER, HEADING, IMAGE, NUMBER, PAGE_BREAK, RIGHT
 from .document import TABLE, TITLE, TOC, TOC_LEVELS, heading_label, squeezed_numbers
-from .doctypes import (FONT_SIZE, MM, NAIYOU, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED, PAGE_NUMBER_BOTTOM_RIGHT,
+from .doctypes import (A4, FONT_SIZE, MM, NAIYOU, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED, PAGE_NUMBER_BOTTOM_RIGHT,
                        PAGE_NUMBER_TOP_RIGHT, TITLE_CENTER, TITLE_JUSTIFY, TITLE_LEFT)
 from .layout_blocks import BlockMixin
 
-PAGE_W, PAGE_H = 210 * MM, 297 * MM
+PAGE_W, PAGE_H = A4
 
 # ページ番号・ヘッダー・フッターの位置
 HEADER_DISTANCE, FOOTER_DISTANCE = 20 * MM, 15 * MM  # VA公用文 basSetup.ConfigPage
@@ -48,17 +49,53 @@ def is_half(ch):
 SPACE_STRETCH_MAX = 0.3 * 12    # 両端揃えで半角空白1つを広げる上限（字の大きさの 0.3 倍。2026-10-24、Word の目次の行で読み取った値）
 TOC_HANG = 1                    # 目次の折り返した行のぶら下げ（字。本文の見出しと同じく1字。2026-10-24 班長決定）
 TOC_TAB_FROM_RIGHT = 0.32       # 目次のページ番号の右揃えのタブ（本文の右端から。VA公用文で作った目次入りの PDF で読み取った値）
+TOC_MIN_CHARS = 8               # インデントの付いた目次の項目に、最低限残す幅（字）
 TOC_MIN_LEADER = 6.0            # 見出しとページ番号の間に、最低限残す幅（ポイント）
 TOC_DOT_STEP = 6.1212           # 目次の点線の点の間隔（用紙の左端から。VA公用文で作った目次入りの PDF で読み取った値）
 TOC_MAX_PASSES = 5              # 見出しのページが定まるまで組み直す回数の上限
 
 
+class TocEntry(NamedTuple):
+    """目次の1項目（見出しか、ほかのシートの名前〔番号なしの1段目〕）。"""
+    level: int              # 見出しの段（複合見出しは外側の段）
+    number: str             # 番号（複合見出しはまとめた番号）
+    text: str               # 見出しの字
+    page: int = 0           # 印字したページの番号（まだ決まっていなければ 0）
+
+    @property
+    def label(self):
+        """目次に書く字（番号と見出しの間は半角の空白。点線とページの番号は含まない）。"""
+        return self.number.rstrip(" 　") + (" " if self.number.strip() else "") + self.text
+
+
+class TocContext(NamedTuple):
+    """目次を組むのに要る、ほかのシートのこと（2026-12-14 班長決定。オプションの「目次に全シートの見出し」「ページ番号連続」）。"""
+    first: int = 1          # このシートの最初のページに印字する番号
+    before: tuple = ()      # 前のシートの名前と見出し（TocEntry。印字したページの番号の入ったもの）
+    after: tuple = ()       # 後ろのシートの名前と見出し
+
+
 def toc_entries(paras, levels=TOC_LEVELS):
-    """目次に載せる見出し [(段落の番号, 段落)]（levels 段目まで。既定は3段目まで。目次より前の見出しも載せる。
+    """目次に載せる見出し [(段落の番号, TocEntry)]（levels 段目まで。既定は3段目まで。目次より前の見出しも載せる。
     Word と同じ）。目次の段落（[TOC:2] など）の level が、載せる段。"""
     # 複合見出しは、まとめた見出しを外側の段の1項目にする（字のない外側の見出しは載せない）
-    return [(pi, p) for pi, p in enumerate(paras)
-            if p.kind == HEADING and not p.composite and heading_label(paras, pi)[0] <= levels]
+    out = []
+    for pi, p in enumerate(paras):
+        if p.kind == HEADING and not p.composite:
+            level, number, _, _ = heading_label(paras, pi)
+            if level <= levels:
+                out.append((pi, TocEntry(level, number, p.text)))
+    return out
+
+
+def sheet_entry(name, page=0):
+    """目次に載せる、ほかのシートの名前の TocEntry（ナビゲーションと同じく、その見出しの前に置く。2026-12-15 班長指示）。"""
+    return TocEntry(1, "", name, page)
+
+
+def toc_levels(paras):
+    """文書（シート）の目次が載せる、いちばん深い段。目次がなければ 0。"""
+    return max((p.level for p in paras if p.kind == TOC), default=0)
 
 
 @dataclass
@@ -323,23 +360,27 @@ class Typesetter(BlockMixin):
 
     # ---------- 文書 ----------
 
-    def layout(self, paras):
-        """段落のリストを組み、Line のリストを返す。表は self.tables に TablePiece のリストとして入れる。
+    def layout(self, paras, toc=TocContext()):
+        """段落のリストを組み、Line のリストを返す。表は self.tables に TablePiece のリストとして入れる。toc は、目次に載せる
+        ほかのシートの見出しなど（TocContext）。
 
         目次（[TOC]）があれば、目次の長さで見出しのページが変わるので、見出しのページが定まるまで組み直す。
         """
-        pages = None
+        pages, levels = None, toc_levels(paras)
         for _ in range(TOC_MAX_PASSES):
-            out = self._layout(paras, pages)
-            levels = max((p.level for p in paras if p.kind == TOC), default=0)
+            out = self._layout(paras, pages, toc)
             if not levels:
                 break
-            found = {pi: self.para_rows[pi] // self.lines_page + 1 for pi, _ in toc_entries(paras, levels)}
+            found = {pi: self.para_page(pi) for pi, _ in toc_entries(paras, levels)}
             if found == pages:
                 break
             pages = found
         self._mark_inline(paras, out)
         return out
+
+    def para_page(self, pi):
+        """段落の始まるページ（1 から）。"""
+        return self.para_rows[pi] // self.lines_page + 1
 
     def _mark_inline(self, paras, lines):
         """太字（**文字**）・蛍光ペン（==文字==）・傍点（*文字*）の字に印を付ける。字の位置は変えない（ＭＳ ゴシックも、
@@ -370,7 +411,7 @@ class Typesetter(BlockMixin):
                 g.highlight = g.index in t.highlight.get((g.row, g.col), ())
                 g.dot = g.index in t.dots.get((g.row, g.col), ())
 
-    def _layout(self, paras, toc_pages):
+    def _layout(self, paras, toc_pages, toc):
         # 最初の階層：見出しを順に読み、より浅い見出しが出たら、そこから基準を変える（VA公用文の xFirst）
         self.first_level = None
         self.tables = []
@@ -378,15 +419,14 @@ class Typesetter(BlockMixin):
         self._wrap = None
         self.para_rows = {}     # 段落 → 始まる行（通しの行の番号。空の行・表も含む。確認表示とエディターの連動に使う）
         self.blank_rows = []    # 空の段落の行（通しの行の番号。行番号を数えるのに使う）
-        # セクションごとの、始まるページとヘッダー・フッターの段落
-        sections = [{"start": 1, HEADER: [], FOOTER: []}]
+        areas = {HEADER: [], FOOTER: []}        # ヘッダー・フッターの段落
         out = []
         row = 0
-        forced_top = 0      # 改ページ・セクション区切りで改めたページの先頭の行（文書の先頭も）
+        forced_top = 0      # 改ページで改めたページの先頭の行（文書の先頭も）
         for pi, p in enumerate(paras):
             self.para_rows[pi] = row
             if p.area:
-                sections[-1][p.area].append(pi)     # 本文の行は使わない（_layout_areas で組む）
+                areas[p.area].append(pi)            # 本文の行は使わない（_layout_areas で組む）
                 continue
             if p.kind in (TABLE, TOC, IMAGE):
                 row = self._end_wrap(row)           # 回り込みを終え、画像の下の端より後の行から組む
@@ -398,20 +438,18 @@ class Typesetter(BlockMixin):
                 row = self.layout_table(p, row, pi)
                 continue
             if p.kind == TOC:
-                for hi, h in toc_entries(paras, p.level):
-                    page = (toc_pages or {}).get(hi, 0)
-                    level, number, _, _ = heading_label(paras, hi)
-                    row = self.layout_toc_entry(out, pi, h, page, row, level, number)
+                own = [e._replace(page=toc.first + toc_pages[hi] - 1) if toc_pages else e
+                       for hi, e in toc_entries(paras, p.level)]
+                for e in (*toc.before, *own, *toc.after):
+                    if e.level <= p.level:
+                        row = self.layout_toc_entry(out, pi, e, row, p.left_indent or 0)
                 continue
-            if p.kind in (PAGE_BREAK, SECTION_BREAK):
+            if p.kind == PAGE_BREAK:
                 if row % self.lines_page:
                     row += self.lines_page - row % self.lines_page
                 # 次のページへ送った回り込みの画像があれば、その下から（画像が改ページの先のページの上にある）
                 row = self._end_wrap(row)
                 forced_top = row
-                if p.kind == SECTION_BREAK:
-                    self.first_level = None
-                    sections.append({"start": row // self.lines_page + 1, HEADER: [], FOOTER: []})
                 continue
             if p.kind == BLANK or not (p.number or p.text):
                 if (self.keep and p.kind == BLANK and row % self.lines_page == 0 and row != forced_top
@@ -450,7 +488,7 @@ class Typesetter(BlockMixin):
                 offset += sum(len(ch) for ch, _ in chars)
                 num_left -= num_here
                 row += 1
-        self._layout_areas(paras, out, sections)
+        self._layout_areas(paras, out, areas)
         return out
 
     def _break_para(self, paras, pi, row=None):
@@ -478,8 +516,8 @@ class Typesetter(BlockMixin):
         見出しの行（折り返した行も）、間の空行、続く見出し（下位の見出しも）を数え、最初の本文の1行目までとする。
         見出しの行は、row（見出しの始まる行）から数えて回り込みの範囲にあれば、狭めて分けた行数で数える。
         次が画像なら、画像の高さの行数（回り込ませる画像も、塊として数える）。
-        次が表なら、1ページに収まる表は表全体、収まらない表は見出しの行と最初の行まで。改ページ・セクション区切り・
-        文書の終わりが先に来たら、見出しの行だけ。続く見出しまで入れると1ページを超えるときは、この見出しと
+        次が表なら、1ページに収まる表は表全体、収まらない表は見出しの行と最初の行まで。改ページ・文書の
+        終わりが先に来たら、見出しの行だけ。続く見出しまで入れると1ページを超えるときは、この見出しと
         次の段落の1行目だけにする（見出しだけの文書でも、なるべく分けないため）。それでも1ページを超えるものは、
         呼ぶ側で送らない。
         """
@@ -489,7 +527,7 @@ class Typesetter(BlockMixin):
                 p = paras[k]
                 if p.area or p.composite:
                     continue
-                if p.kind in (PAGE_BREAK, SECTION_BREAK):
+                if p.kind == PAGE_BREAK:
                     break
                 if p.kind == BLANK or (p.kind not in (TABLE, TOC, IMAGE) and not (p.number or p.text)):
                     pending += 1
@@ -525,35 +563,31 @@ class Typesetter(BlockMixin):
 
     # ---------- ヘッダー・フッター（[HEADER] [FOOTER]。2026-10-25 班長指示） ----------
 
-    def _layout_areas(self, paras, out, sections):
-        """ヘッダー・フッターの段落を組み、行（Line.area・Line.y）として out に足す。ヘッダーはセクションの最初のページ
-        （文書の最初のページ、セクション区切りの直後のページ）だけ、フッターはセクションの全ページに出す（「別紙」
-        「付紙」などをヘッダーに書く使い方のため。2026-10-25 班長指示）。本文の行は使わない。内容証明では組まない
+    def _layout_areas(self, paras, out, areas):
+        """ヘッダー・フッターの段落（areas）を組み、行（Line.area・Line.y）として out に足す。ヘッダーはシートの最初のページ
+        だけ、フッターは全ページに出す（「別紙」「付紙」などをヘッダーに書く使い方のため。2026-10-25 班長指示。シートは
+        Ver500 から。それまではセクション区切りごと）。本文の行は使わない。内容証明では組まない
         （VA内容証明郵便がヘッダー・フッターを消すのと同じ）。"""
         self.page_number_shift, self.warnings = {}, []
-        if not any(s[HEADER] or s[FOOTER] for s in sections):
+        if not any(areas.values()):
             return
         if self.dt.key == NAIYOU:
             self.warnings.append("内容証明には、ヘッダー・フッターを付けません（[HEADER]・[FOOTER] の行は組みません）。")
             return
         pages = max([ln.page for ln in out] + [piece.page for piece in self.tables] + [1])
-        for si, s in enumerate(sections):
-            last = sections[si + 1]["start"] - 1 if si + 1 < len(sections) else pages
-            for area in (HEADER, FOOTER):
-                laid = [(pi, glyphs) for pi in s[area] for glyphs in self._area_lines(paras[pi])]
-                end = s["start"] if area == HEADER else last
-                if not laid or last < s["start"]:
-                    continue
-                pn_y, ys, over = self.area_baselines(area, len(laid))
-                if over:
-                    where = f"{s['start']} ページ" if end == s["start"] else f"{s['start']}〜{end} ページ"
-                    name = "ヘッダーが上" if area == HEADER else "フッターが下"
-                    self.warnings.append(f"{name}の余白に入りきらず、本文に重なっています（{where}）。行を減らしてください。")
-                for page in range(s["start"], end + 1):
-                    if pn_y is not None:
-                        self.page_number_shift[page] = pn_y - self._page_number_y(area)
-                    for (pi, glyphs), y in zip(laid, ys):
-                        out.append(Line(page, -1, [replace(g) for g in glyphs], pi, area, y))
+        for area, end in ((HEADER, 1), (FOOTER, pages)):
+            laid = [(pi, glyphs) for pi in areas[area] for glyphs in self._area_lines(paras[pi])]
+            if not laid:
+                continue
+            pn_y, ys, over = self.area_baselines(area, len(laid))
+            if over:
+                name = "ヘッダーが上" if area == HEADER else "フッターが下"
+                self.warnings.append(f"{name}の余白に入りきらず、本文に重なっています。行を減らしてください。")
+            for page in range(1, end + 1):
+                if pn_y is not None:
+                    self.page_number_shift[page] = pn_y - self._page_number_y(area)
+                for (pi, glyphs), y in zip(laid, ys):
+                    out.append(Line(page, -1, [replace(g) for g in glyphs], pi, area, y))
 
     def _area_lines(self, p):
         """ヘッダー・フッターの段落を、本文の幅で組んだ行（[Glyph] のリスト）。字のない段落も1行使う。"""
@@ -614,24 +648,21 @@ class Typesetter(BlockMixin):
 
     # ---------- 目次（[TOC]。2026-10-24 班長指示） ----------
 
-    def layout_toc_entry(self, out, pi, h, page, row, level=None, number=None):
-        """目次の1項目（見出し h）を組み、次の行を返す。VA公用文で整えた文書に Word の「自動作成の目次 1」を
+    def layout_toc_entry(self, out, pi, entry, row, indent=0):
+        """目次の1項目（entry。TocEntry）を組み、次の行を返す。VA公用文で整えた文書に Word の「自動作成の目次 1」を
         入れたものに合わせる（2026-10-24、別の Word で読み取った値）：
-        ・左インデントは、第１の段 0 字、１の段 1 字、(1) の段 2 字。
+        ・左インデントは、第１の段 0 字、１の段 1 字、(1) の段 2 字。目次の行の ->N の字数（indent）を、どの段にも足す
+          （字とページ番号の入る幅は残す。2026-12-15 班長指示）。
         ・折り返した行は、本文の見出しと同じく1字ぶら下げ（1行目の書き出しより1字右から始める）。ここだけは VA公用文
           （Word の目次。ぶら下げなし）と違う（2026-10-24 班長決定）。
         ・折り返した行の1行目も両端揃えにしない（Word の目次は両端揃え。2026-10-24 班長決定）。
         ・番号と見出しの間は半角の空白（本文の見出しの全角の空白ではない）。
         ・見出しの後から、右揃えのタブ（本文の右端より TOC_TAB_FROM_RIGHT 左）まで点線を引き、ページ番号を右にそろえる。
         """
-        level = h.level if level is None else level                 # 複合見出しは外側の段と、まとめた番号
-        number = h.number if number is None else number
-        left = (level - 1) * self.pitch
-        prefix = number.rstrip(" 　") + (" " if number.strip() else "")
-        text = prefix + h.text
-        items = [(ch, self.advance(ch)) for ch in text]
+        left = min(entry.level - 1 + indent, max(entry.level - 1, self.dt.chars_lines[0] - TOC_MIN_CHARS)) * self.pitch
+        items = [(ch, self.advance(ch)) for ch in entry.label]
         tab_x = self.text_w - TOC_TAB_FROM_RIGHT
-        number = str(page) if page else "0"
+        number = str(entry.page)
         num_w = sum(self.advance(ch) for ch in number)
         broken = self.break_lines(items, left + TOC_HANG * self.pitch, -TOC_HANG * self.pitch, 0) or [(left, [], False, True, 0)]
         offset = 0

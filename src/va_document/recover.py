@@ -1,4 +1,5 @@
-"""構文ファイル（記号入り）と PDF（実名入り）を突き合わせて、対応表を作り直す（仕様.md の7）。
+"""テキストのシートの構文ファイル（記号入り）と PDF（実名入り）を突き合わせて、記号の元の語を求める（仕様.md の7）。
+すべてのシートの分を1つの対応表にまとめるのは reopen.py（Ver500）。
 
 ・PDF から、本文の範囲（上下の余白の内側）の字を、描いた順に取り出して1本の文字列にする
   （ページ番号は余白にあるので入らない。行の切れ目はつなぐ）。VA Documentは字を文書の順に描く（pdfwriter）。
@@ -10,9 +11,8 @@
   文字列の同じ位置に区切りを入れてから突き合わせる（範囲の中の記号と外の記号が隣り合うと、切れ目が定まらないため。
   2026-10-25）。
 ・ヘッダー・フッター（[HEADER] [FOOTER]。2026-10-25）の字は、上下の余白の字をページごとに描いた順に取り出し（ページの
-  最後に描くページ番号は除く）、本文の後ろに、ヘッダー（セクションの最初のページにだけある）をページの順に、続けて
-  フッター（セクションの全ページにある。続くページで同じものは1つにまとめる）を続ける。構文ファイルの側も、セクション
-  ごとのヘッダー、まとめたフッターの順に続ける。
+  最後に描くページ番号は除く）、本文の後ろに、ヘッダー（最初のページにだけある）、続けてフッター（全ページにあるので、1つに
+  まとめる）を続ける。構文ファイルの側も、同じ順に続ける。
 ・段落・表のセルの境目（2026-11-30 班長指示。VA Table と同じ考え方）：PDF の本文の字には、段落・セルごとの印（MCID。
   pdfwriter）がある。印が変わる所と、構文ファイルの段落・セルの境目の、両方の文字列の同じ所に区切りの字を入れてから
   突き合わせる。名前だけの段落・セルが続くと（「〔人名Ａ〕」「〔人名Ｂ〕」の段落→「甲野太郎乙山花子」）、どこで切れるかが
@@ -26,19 +26,15 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from .doctypes import DEFAULT_DOC_TYPE, NAIYOU, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_NONE, doc_type_for
-from .document import FOOTER, HEADER, SECTION_BREAK, TABLE, TOC, parse
-from .document import heading_label
-from .layout import toc_entries
-from .layout import Typesetter
-from .pdftext import pdf_chars
-from .pdfwriter import page_number_text, read_id
-from .pseudonym import TOKEN_RE, Dictionary, normalize_token
+from .doctypes import NAIYOU, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_NONE, page_number_text
+from .document import FOOTER, HEADER, TABLE, TOC, parse
+from .layout import TocContext, Typesetter, toc_entries
+from .pseudonym import TOKEN_RE, normalize_token
 
 _MARK_BASE = 0xE000
 _TOC_FILL = "\uF8FF"     # 目次の点線とページ番号の位置（PDF にだけある。一致の確かめでは「点の並び＋数字」とみなす）
 _SEP = "\x1f"           # 均等割付の範囲の境目（突き合わせのときだけ、両方の文字列の同じ位置に入れる）
-_AREA_SEP = chr(0xF8FE)  # ヘッダー・フッターの字の、ページ（セクション）ごとの切れ目（両方の文字列に入れる）
+_AREA_SEP = chr(0xF8FE)  # ヘッダー・フッターの字の、ページごとの切れ目（両方の文字列に入れる）
 _UNIT_SEP = chr(0xF8FD)  # 本文の段落・表のセルの境目（PDF に印があるときだけ、両方の文字列に入れる）
 _SPACE_RE = re.compile(r"\s+")
 
@@ -53,18 +49,21 @@ class Recovery:
     conflicts: dict = field(default_factory=dict)   # 記号 → {語: 回数}（違う語が対応した記号）
     missing: list = field(default_factory=list)     # 元の語が求まらなかった記号
     exact: bool = False                             # 求めた語で戻すと、PDF の文章と一字残らず一致したか
+    # シート1枚ごとの結果だけが持つもの（reopen.py で、すべてのシートの分を1つにまとめる）
+    votes: dict = field(default_factory=dict)       # 記号 → Counter{対応した語: 回数}
+    matches: object = None                          # matches(found)：{記号: 語} で戻すと、このシートの PDF の字と一致するか
 
 
-def pdf_body_text(path, ts, pages=None):
+def pdf_body_text(pages, ts):
     """PDF の本文の範囲の字を、描いた順に1本の文字列にする（空白も残す。名前の中の空白を戻すため）。
-    (文字列, [(ページ, 字の左端, 基準線)]) を返す（位置は均等割付の範囲を求めるのに使う）。pages は pdftext.pdf_chars の
-    結果（読んであれば渡す。同じ PDF を2度読まないため）。
+    (文字列, [(ページ, 字の左端, 基準線)]) を返す（位置は均等割付の範囲を求めるのに使う）。pages は、ページごとの字
+    （pdftext.pdf_chars の結果）。
 
     pages の字に段落・セルの印（pdf_chars の units）があれば、印が変わる所に _UNIT_SEP を入れる（位置は (-1, 0, 0)）。"""
     top = ts.margin_top
     bottom = ts.margin_top + ts.lines_page * ts.line_pitch
     out, where, last = [], [], None
-    for pi, chars in enumerate(pdf_chars(path) if pages is None else pages):
+    for pi, chars in enumerate(pages):
         for ch, x, y, *unit in chars:      # 字の左端と基準線（用紙の上端から）、段落・セルの印
             # 本文の左端より左（行番号）は除く
             if top < y <= bottom + 1 and x >= ts.margin_left - 1:
@@ -84,19 +83,20 @@ def has_units(pages):
     return any(len(c) > 3 and c[3] is not None for page in pages for c in page)
 
 
-def pdf_area_text(path, ts, page_number=PAGE_NUMBER_BOTTOM_CENTER, pages=None):
+def pdf_area_text(pages, ts, page_number=PAGE_NUMBER_BOTTOM_CENTER, shown=None):
     """PDF のヘッダー・フッター（上下の余白）の字を1本の文字列にする。ページ番号（ページの最後に描く。pdfwriter）は
     除く。ヘッダーの字のあるページのヘッダーをページの順に並べ、続けてフッターを並べる（フッターは、字のないページを
-    飛ばし、前のページと同じものは1つにまとめる。セクションの全ページに出るため）。ページごとの初めに _AREA_SEP を
-    入れる。(文字列, 位置) を返す。pages は pdf_body_text と同じ。"""
+    飛ばし、前のページと同じものは1つにまとめる。全ページに出るため）。ページごとの初めに _AREA_SEP を
+    入れる。(文字列, 位置) を返す。pages は pdf_body_text と同じ。shown は (最初のページに印字した番号, 総数)。None なら
+    1 から。"""
     top = ts.margin_top
     bottom = ts.margin_top + ts.lines_page * ts.line_pitch
     heads, feet, prev = [], [], None
-    pages = pdf_chars(path) if pages is None else pages
+    first, total = shown or (1, len(pages))
     for pi, page in enumerate(pages):
         chars = [(ch, (pi, x, y)) for ch, x, y, *_ in page]
         if page_number != PAGE_NUMBER_NONE:
-            s = page_number_text(page_number, pi + 1, len(pages))
+            s = page_number_text(page_number, first + pi, total)
             if "".join(c for c, _ in chars[-len(s):]) == s:
                 chars = chars[:-len(s)]
         head = [c for c in chars if c[1][2] <= top]
@@ -114,20 +114,29 @@ def pdf_area_text(path, ts, page_number=PAGE_NUMBER_BOTTOM_CENTER, pages=None):
     return "".join(out), where
 
 
-def vamd_body_text(lines, dt, units=False):
-    """構文ファイルの文書を、PDF と同じ並びの文字列にする。
+def mark_tokens(text, marks):
+    """text の記号を、目印に置き換える。marks は {記号: 目印}（出てきた記号を足す）。"""
+    return TOKEN_RE.sub(lambda m: marks.setdefault(normalize_token(m.group(0)), chr(_MARK_BASE + len(marks))), text)
 
-    (文字列, {目印: 記号}, 均等割付の範囲 [(始め, 終わり, 字数)]〔文字列の何字目か〕) を返す。units が真なら、本文の
+
+class Source:
+    """突き合わせる構文ファイルの文章（テキストのシート1枚）：記号を目印に置き換えて、段落に分けたもの。"""
+
+    def __init__(self, lines, dt, counters=None, marks=None):
+        """counters は、見出しの番号の続き（document.parse）。marks は {記号: 目印}（出てきた記号を足す。目次にほかのシートの
+        見出しも載るので、文書全体で1つを使う）。"""
+        self.dt, self.marks = dt, {} if marks is None else marks
+
+        self.paras = parse([mark_tokens(ln, self.marks) for ln in lines], dt, counters)
+
+
+def vamd_body_text(source, units=False, toc=TocContext()):
+    """構文ファイルの文章（Source）を、PDF と同じ並びの文字列にする。
+
+    (文字列, 均等割付の範囲 [(始め, 終わり, 字数)]〔文字列の何字目か〕) を返す。units が真なら、本文の
     段落・表のセルの境目（字のある段落・セルの間）に _UNIT_SEP を入れる（PDF の字に段落・セルの印があるとき。
-    pdf_body_text と同じ所に入る）。"""
-    marks = {}
-
-    def sub(m):
-        tok = normalize_token(m.group(0))
-        if tok not in marks:
-            marks[tok] = chr(_MARK_BASE + len(marks))
-        return marks[tok]
-    paras = parse([TOKEN_RE.sub(sub, ln) for ln in lines], dt)
+    pdf_body_text と同じ所に入る）。toc は、目次に載るほかのシートの見出し（layout.TocContext）。"""
+    paras, dt = source.paras, source.dt
     parts, spans, pos = [], [], 0
     started = False     # 字のある段落・セルを、もう入れたか（区切りは、2つ目から前に入れる）
 
@@ -142,12 +151,10 @@ def vamd_body_text(lines, dt, units=False):
         spans.extend((pos + shift + a, pos + shift + b, n) for a, b, n in distribute)
         parts.append(text)
         pos += len(text)
-    sections = [{HEADER: [], FOOTER: []}]
+    areas = {HEADER: [], FOOTER: []}
     for p in paras:
         if p.area:
-            sections[-1][p.area].append(p)      # 本文の後ろに続ける（下）
-        elif p.kind == SECTION_BREAK:
-            sections.append({HEADER: [], FOOTER: []})
+            areas[p.area].append(p)             # 本文の後ろに続ける（下）
         elif p.kind == TABLE:
             for ri, row in enumerate([p.table.header] + p.table.rows):
                 for k, (_, text) in enumerate(row):
@@ -155,26 +162,18 @@ def vamd_body_text(lines, dt, units=False):
         elif p.kind == TOC:
             # 目次の行（番号＋半角の空白＋見出し。点線とページ番号は PDF にだけあり、突き合わせでは飛ばされる）。
             # 目次は1つの段落（PDF の印も1つ）
-            for k, (hi, h) in enumerate(toc_entries(paras, p.level)):
-                number = heading_label(paras, hi)[1]
-                add(number.rstrip(" 　") + (" " if number.strip() else "") + h.text + _TOC_FILL, unit=k == 0)
+            entries = (*toc.before, *(e for _, e in toc_entries(paras, p.level)), *toc.after)
+            for k, e in enumerate(e for e in entries if e.level <= p.level):
+                add(e.label + _TOC_FILL, unit=k == 0)
         else:
             add(p.number + p.text, p.distribute, len(p.number), unit=True)
-    # ヘッダー・フッター（pdf_area_text と同じ並び）：セクションごとのヘッダー、続けてフッター。字のないものは飛ばし、
-    # フッターは前のセクションと同じものを1つにまとめる。内容証明では組まない
-    groups, prev = [], None
-    if dt.key != NAIYOU:
-        groups = [s[HEADER] for s in sections if "".join(p.text for p in s[HEADER]).strip()]
-        for s in sections:
-            text = "".join(p.text for p in s[FOOTER])
-            if text.strip() and text != prev:
-                groups.append(s[FOOTER])
-                prev = text
-    for group in groups:
-        add(_AREA_SEP)
-        for p in group:
-            add(p.text, p.distribute)
-    return "".join(parts), {v: k for k, v in marks.items()}, spans
+    # ヘッダー・フッター（pdf_area_text と同じ並び）。字のないものは飛ばす。内容証明では組まない
+    for group in areas.values() if dt.key != NAIYOU else ():
+        if "".join(p.text for p in group).strip():
+            add(_AREA_SEP)
+            for p in group:
+                add(p.text, p.distribute)
+    return "".join(parts), spans
 
 
 def _boundary(ops, b):
@@ -300,13 +299,15 @@ def _orig_positions(s):
     return out
 
 
-def recover(vamd_lines, pdf_path, dt, page_number=PAGE_NUMBER_BOTTOM_CENTER):
-    """突き合わせて Recovery を返す。page_number は PDF のページ番号の位置（ヘッダー・フッターの字から除くため）。"""
-    ts = Typesetter(dt)
-    pages = pdf_chars(pdf_path, units=True)
-    v_units, mark_to_token, spans = vamd_body_text(vamd_lines, dt, units=has_units(pages))
-    p_units, where = pdf_body_text(pdf_path, ts, pages)
-    area_text, area_where = pdf_area_text(pdf_path, ts, page_number, pages)
+def recover(source, pages, page_number=PAGE_NUMBER_BOTTOM_CENTER, shown=None, toc=TocContext()):
+    """1枚のシートの文章（source。Source）と、PDF のそのシートのページの字（pages。pdftext.pdf_chars の units のあるもの）を
+    突き合わせて Recovery を返す。page_number・shown は、PDF のページ番号の位置と (最初のページに印字した番号, 総数)
+    （ヘッダー・フッターの字から除くため）。toc は、目次に載るほかのシートの見出し。"""
+    ts = Typesetter(source.dt)
+    mark_to_token = {mark: tok for tok, mark in source.marks.items()}
+    v_units, spans = vamd_body_text(source, has_units(pages), toc)
+    p_units, where = pdf_body_text(pages, ts)
+    area_text, area_where = pdf_area_text(pages, ts, page_number, shown)
     p_units, where = p_units + area_text, where + area_where
     # 段落・セルの区切りは突き合わせだけに使い、一致の確かめと予備の探し方には使わない
     v_plain, p_plain = v_units.replace(_UNIT_SEP, ""), p_units.replace(_UNIT_SEP, "")
@@ -358,43 +359,21 @@ def recover(vamd_lines, pdf_path, dt, page_number=PAGE_NUMBER_BOTTOM_CENTER):
             continue
         for m in re.finditer(re.escape(before) + "(.{1,40}?)" + re.escape(after), p_plain):
             votes[tok][m.group(1)] += 1
-    r = Recovery()
-    for tok in mark_to_token.values():
+    r = Recovery(votes={tok: c for tok, c in votes.items() if c})
+    for tok in (tok for mark, tok in mark_to_token.items() if mark in v_plain):
         if votes[tok]:
             r.found[tok] = votes[tok].most_common(1)[0][0]
             if len(votes[tok]) > 1:
                 r.conflicts[tok] = dict(votes[tok])
         else:
             r.missing.append(tok)
-    restored = "".join(r.found.get(mark_to_token.get(c), c) if c in mark_to_token else c for c in v_plain)
-    # 比べるときは空白を除く（行末の半角空白は行の外に出し、PDF に描かないことがある）
-    pattern = "".join(r"\.*\d+" if piece == _TOC_FILL else re.escape(piece)
-                      for piece in re.split(f"({_TOC_FILL})", _SPACE_RE.sub("", restored)) if piece)
-    r.exact = (not r.missing and not r.conflicts
-               and re.fullmatch(pattern, _SPACE_RE.sub("", p_plain), flags=re.S) is not None)
+
+    def matches(found):
+        restored = "".join(found.get(mark_to_token[c], c) if c in mark_to_token else c for c in v_plain)
+        # 比べるときは空白を除く（行末の半角空白は行の外に出し、PDF に描かないことがある）
+        pattern = "".join(r"\.*\d+" if piece == _TOC_FILL else re.escape(piece)
+                          for piece in re.split(f"({_TOC_FILL})", _SPACE_RE.sub("", restored)) if piece)
+        return re.fullmatch(pattern, _SPACE_RE.sub("", p_plain), flags=re.S) is not None
+    r.matches = matches
+    r.exact = not r.missing and not r.conflicts and matches(r.found)
     return r
-
-
-def rebuild_dictionary(content, pdf_path, doc_type=None):
-    """構文ファイル（vamd.Content）と PDF から、辞書を作り直す。(Dictionary, Recovery) を返す。
-
-    PDF の識別子の文書ID が違えば PdfMismatch を出す。版が違っても突き合わせる（求まらない記号・
-    違う語が対応した記号は Recovery に入るので、利用者に尋ねる。違う語が対応した記号は辞書に入れない）。
-    構文ファイルに出てくる記号の英字は、元の語が求まらなくても使ったものとして覚え、新しい語に
-    同じ記号を振らない。文書の種類は、doc_type（DOC_TYPES のキー）がなければ区切りの行の設定による。
-    """
-    pdf_id = read_id(pdf_path)
-    if pdf_id is None or pdf_id[0] != content.doc_id:
-        raise PdfMismatch("この PDF は、構文ファイルと同じ文書のものではありません。")
-    if doc_type is None:
-        doc_type = content.settings.doc_type if content.settings else DEFAULT_DOC_TYPE
-    page_number = content.settings.page_number if content.settings else PAGE_NUMBER_BOTTOM_CENTER
-    one_width = content.settings.one_width if content.settings else False
-    r = recover(content.body, pdf_path, doc_type_for(doc_type, one_width), page_number)
-    d = Dictionary()
-    for m in TOKEN_RE.finditer(content.body_text):
-        d.note_used(m.group(0))
-    for tok, word in r.found.items():
-        if tok not in r.conflicts:
-            d.add_known(word, tok)
-    return d, r

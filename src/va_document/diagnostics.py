@@ -139,6 +139,22 @@ def folder_state(path):
         return "設定あり（確かめられない）"
 
 
+def diagnostic_text(root, title, version, setting_lines, state_lines, errors):
+    """診断情報の文を組み立てる。setting_lines・state_lines は、値・場所・名前を入れない行（呼ぶ側で作る）。"""
+    lines = [f"{title} 診断情報（{datetime.now():%Y-%m-%d %H:%M}）",
+             "※ 文書の中身、ファイルやフォルダの場所・名前、利用者と PC の名前は入っていません。", ""]
+    lines += ["■ 環境"] + environment_lines(root, title, version) + [""]
+    lines += ["■ この PC の設定"] + list(setting_lines) + [""]
+    lines += ["■ 状態"] + list(state_lines) + [""]
+    records = errors.records
+    lines.append(f"■ 起きた誤り（新しいものから {min(len(records), SHOW_ERRORS)} 件。覚えているのは全 {len(records)} 件）")
+    if not records:
+        lines.append("なし")
+    for r in reversed(records[-SHOW_ERRORS:]):
+        lines += format_record(r)
+    return "\n".join(lines) + "\n"
+
+
 def _tk_patchlevel(root):
     try:
         return root.tk.call("info", "patchlevel")

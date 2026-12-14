@@ -15,8 +15,9 @@ from va_document.doctypes import (DOC_TYPES, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUM
                                   PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_TOP_RIGHT)
 from va_document.document import parse
 from va_document.layout import Typesetter
-from va_document import pdfwriter
-from va_document.pdfwriter import IPA_FONTS, MS_FONTS, check_embeddable, pdf_bytes
+from va_document import fonts
+from va_document.fonts import IPA_FONTS, MS_FONTS, check_embeddable
+from va_document.pdfwriter import pdf_bytes
 
 DATA = Path(__file__).parent / "data"
 
@@ -63,9 +64,9 @@ def both(text, doc_type, **kw):
 
 def test_default_fonts(monkeypatch):
     """Windows ではＭＳ 明朝、Mac など（Windows 以外）では同梱の IPA明朝を使う。同梱の書体はソースにある。"""
-    assert pdfwriter._default_fonts() is MS_FONTS
-    monkeypatch.setattr(pdfwriter.os, "name", "posix")
-    assert pdfwriter._default_fonts() is IPA_FONTS
+    assert fonts.default_fonts() is MS_FONTS
+    monkeypatch.setattr(fonts.os, "name", "posix")
+    assert fonts.default_fonts() is IPA_FONTS
     monkeypatch.undo()
     assert all(Path(f).is_file() for f, _ in IPA_FONTS)
     assert (Path(IPA_FONTS[0][0]).parent / "IPA_Font_License_Agreement_v1.0.txt").is_file()

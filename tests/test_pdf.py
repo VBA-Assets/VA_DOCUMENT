@@ -16,7 +16,9 @@ import pdfcheck
 from va_document.doctypes import DOC_TYPES
 from va_document.document import parse
 from va_document.layout import Typesetter
-from va_document.pdfwriter import check_embeddable, read_id, write_pdf, MS_FONTS
+from va_document.fonts import MS_FONTS, check_embeddable
+from va_document.pdffile import read_id
+from va_document.pdfwriter import write_pdf
 
 DATA = Path(__file__).parent / "data"
 

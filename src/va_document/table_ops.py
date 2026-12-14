@@ -3,15 +3,14 @@
 
 メインの画面（app.MainWindow）の部品（mixin。editor_ops.EditorMixin が混ぜる）。self.text（tk.Text）は MainWindow が持つ。
 """
-import tkinter as tk
 from bisect import bisect_left
 
-from . import theme
+from . import menus
 from .document import (CELL_ALIGN_RE, CENTER_MARK, LEFT_MARK, RIGHT_MARK, SEP_COLUMN_RE, cell_separators, is_table_line,
                        parse_separator, separator_widths, split_cells, with_column_widths)
 from .undo import undoable
 
-NEW_TABLE_SIZE = (2, 3)     # ［表］で入れる表の列数と行数（見出しの行を含む。マニュアル3.5の例と同じ形。2026-10-31 班長決定）
+NEW_TABLE_SIZE = (2, 3)     # ［表］で入れる表の列数と行数（見出しの行を含む。マニュアル3.6の例と同じ形。2026-10-31 班長決定）
 EMPTY_CELL_COLUMN = 2       # 空の表の行の、最初のセルの字の位置（「|  |」の2つの空白の間）
 EMPTY_ROW_CELL = "  |"
 
@@ -113,16 +112,12 @@ class TableCellMixin:
     def _post_button_menu(self, button, items):
         """リボンのボタンの下にメニューを出す（［表］［画像］）。items は [(字, 働き)]。"""
         if self._button_menu is None:
-            self._button_menu = tk.Menu(self, tearoff=0, background=theme.FIELD_BG, foreground=theme.TEXT,
-                                        activebackground=theme.HOVER_BG, activeforeground=theme.TEXT)
+            self._button_menu = menus.new_menu(self)
         menu = self._button_menu
         menu.delete(0, "end")
         for label, command in items:
             menu.add_command(label=label, command=command)
-        try:
-            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-        finally:
-            menu.grab_release()
+        menus.post_below(menu, button)
 
     def on_table_column(self):
         """カーソルのあるセルの右に、空の列を足す（区切りの行は、今の線の種類で足す）。Ctrl+Z 1回で戻せる。"""

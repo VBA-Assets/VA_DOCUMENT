@@ -34,15 +34,23 @@ BUTTON_ICONS = {
     "左": "text_align_left",
     "表題": "document_title", "中央": "text_align_center", "右": "text_align_right", "インデント": "text_indent_increase", "太字": "text_bold", "均等割付": "text_align_distributed", "傍点": "text_emphasis",
     "見出し": "text_header_2", "箇条書き": "text_bullet_list_ltr", "段落番号": "text_number_list_ltr",
-    "改ページ": "document_page_break", "セクション区切り": "document_split_hint", "目次": "text_bullet_list_square",
+    "改ページ": "document_page_break", "目次": "text_bullet_list_square",
     "ヘッダー": "document_header", "画像": "image",     # image は自作（Fluent の image にならった線画。2026-10-29）
     "フッター": "document_footer",     # document_footer は自作（document_header を上下に返した形。2026-11-03）
     "表": "table",      # table は自作（Fluent の table にならった線画。2026-10-31）
-    "パスをコピー": "copy", "ファイルから読み込む": "folder_open", "検索": "search", "蛍光ペン": "highlight", "置換": "arrow_swap",
+    "パスをコピー": "copy", "フォルダーを開く": "folder_open", "ファイルから読み込む": "folder_open", "検索": "search", "蛍光ペン": "highlight", "置換": "arrow_swap",
     # ナビゲーションの題の右のボタン。chevron_double_down・chevron_double_up は自作（Fluent の chevron_down・chevron_up の
     # 形を2つ重ねたもの。2026-11-24）
     "展開": "chevron_double_down", "折りたたむ": "chevron_double_up",
+    # エディターの表示の切り替え。code・eye は自作（Claude Code のエディターの切り替えにならった線画。code は面のない形なので、塗りつぶし版も同じ線。2026-12-14）
+    "構文": "code", "書式付き": "eye",
+    # テーブルのボタン（drawn_icons.py で描く。2026-11-28 班長指示）
+    "罫線": "border_all", "右へ引く": "connect_right", "下へ引く": "connect_down",
+    "図": "image",      # テキストの［画像］と同じアイコン（2026-12-06）
 }
+
+# アイコンだけを出すボタン（2026-12-14 班長指示）。字は部品に持たせたままとし、マウスを重ねたときの説明に名前を出す（tooltip.py）
+ICON_ONLY = {"展開", "折りたたむ", "構文", "書式付き"}
 
 
 _index = None
@@ -84,7 +92,11 @@ def icon_image(name, size, disabled=False, large=False):
 
 
 def icon_png(name, size, disabled=False, large=False):
-    """icon_image の PNG（バイト列。Tk の PhotoImage に渡す）。なければ None。"""
+    """icon_image の PNG（バイト列。Tk の PhotoImage に渡す）。なければ None。テーブルの絵（罫線・線の種類・コネクタ）は、
+    drawn_icons.py で描く（大きいボタンの色付きのアイコンはないので、large なら None）。"""
+    from . import drawn_icons
+    if name in drawn_icons.NAMES:
+        return None if large else drawn_icons.png(name, size, disabled)
     im = icon_image(name, size, disabled, large)
     if im is None:
         return None
@@ -117,13 +129,17 @@ class IconSet:
         return self._cache[key]
 
     def decorate(self, widget):
-        """widget の中のボタンに、字に合ったアイコンを付ける（Word のリボンと同じく、アイコン＋字）。"""
+        """widget の中のボタンに、字に合ったアイコンを付ける（Word のリボンと同じく、アイコン＋字。ICON_ONLY の
+        ボタンは、アイコンだけ）。"""
         from tkinter import ttk
         for child in widget.winfo_children():
-            if isinstance(child, ttk.Button) and not child.cget("image"):    # リボンのボタンは作るときに付けた
-                text = str(child.cget("text"))
+            text = str(child.cget("text")) if isinstance(child, (ttk.Button, ttk.Radiobutton)) else ""
+            # リボンのボタンは作るときに付けた。1つを選ぶボタン（Radiobutton）は、アイコンだけのもの（表示の切り替え）に付ける
+            if text and not child.cget("image") and (isinstance(child, ttk.Button) or text in ICON_ONLY):
                 name = BUTTON_ICONS.get(text)
                 if name:
                     images = (self.image(name), "disabled", self.image(name, disabled=True))
-                    child.configure(image=images, compound="left")
+                    child.configure(image=images, compound="image" if text in ICON_ONLY else "left")
+                    if text in ICON_ONLY and isinstance(child, ttk.Button):
+                        child.configure(style="SmallIcon.TButton")
             self.decorate(child)

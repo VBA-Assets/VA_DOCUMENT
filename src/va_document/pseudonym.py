@@ -10,10 +10,13 @@ VA仮名化（VA仮名化\\仕様.md・basDictionary.bas）にそろえる。違
 ・記号の字（英字・数字・漢字など）は、画面では利用者が必ず選ぶ（自動では振らない。「自分の側はＡから、相手の側はＸから」のように、文書を
   またいで同じ人に同じ記号を付けられるように。2026-10-25 班長決定）。register の letters を省くと、その文書で
   まだ使っていない、いちばん小さい英字を振る（試験などで使う）。
+・複数のセルをまとめて仮名化するときは、記号の字に乱数の枝番を付ける（〔人名Ａ－４８２〕。register_branched。仮名どうしの
+  関連を推し量られないように。2026-11-29 班長指示。テーブルで使う）。
 ・同じ案件のほかの文書の仮名化した語を、今の一覧に足せる（［ファイルから読み込む］。plan_merge・merge。2026-10-29 班長決定）。
   今の一覧と食い違うものが1つでもあれば足さない（今の文書の記号の元の語を変えないため）。
 """
 import re
+import secrets
 from dataclasses import dataclass, field
 
 KINDS = ("人名", "法人", "地名", "番号", "その他")
@@ -23,8 +26,12 @@ _WIDE_A, _WIDE_Z = ord("Ａ"), ord("Ｚ")
 # 記号：〔種別＋記号の字〕。記号の字は、利用者が打つ文字と数字（英字・数字・漢字・かななど。字数の制限なし。
 # 2026-10-25 班長指示。それまでは英字だけ）。空白・括弧・マークダウンの記号（* = | [ ] など）は使えない
 # （[^\W_] は、文字と数字。下線は除く）。英字・数字が半角のもの（〔人名A〕〔人名1〕）も同じ記号として見つける
-TOKEN_RE = re.compile("〔(" + "|".join(KINDS) + r")([^\W_]+)〕")
-_LABEL_RE = re.compile(r"[^\W_]+")
+# 記号の字の後ろには、「－」と数字の枝番が付くことがある（AI の回答で半角の - などになっていても、同じ記号とする）
+_DASHES = "-‐‑‒–—−－"
+TOKEN_RE = re.compile("〔(" + "|".join(KINDS) + r")([^\W_]+(?:[" + _DASHES + r"][0-9０-９]+)?)〕")
+_LABEL_RE = re.compile(r"[^\W_]+(?:－[0-9０-９]+)?")
+_BASE_RE = re.compile(r"[^\W_]+")          # 枝番を自動で付けるときの記号の字
+_DASH_RE = re.compile("[" + _DASHES + "]")
 
 
 def to_wide(text):
@@ -69,8 +76,17 @@ def make_token(kind, label):
 
 
 def normalize_token(token):
-    """記号の英字・数字を全角にそろえる（英字は大文字）。"""
-    return to_wide(token)
+    """記号の英字・数字を全角にそろえる（英字は大文字）。枝番の前の線は「－」にそろえる。"""
+    wide = to_wide(token)
+    m = TOKEN_RE.fullmatch(wide)
+    if m:
+        return f"{OPEN}{m.group(1)}{_DASH_RE.sub('－', m.group(2))}{CLOSE}"
+    return wide
+
+
+def normalize_label(letters):
+    """打った記号の字をそろえる（英数字は全角の大文字、線は「－」）。"""
+    return _DASH_RE.sub("－", to_wide(letters.strip(" 　")))
 
 
 def token_label(token):
@@ -158,7 +174,7 @@ class Dictionary:
         確かめる）。keep は、今その記号を持っている Entry（記号を変えずに直すとき）。"""
         if kind not in KINDS:
             raise ValueError(kind)
-        label = to_wide(letters.strip(" 　"))
+        label = normalize_label(letters)
         if not label:
             raise NotRegistrable("記号の字を入れてください（英字・数字・漢字など）。")
         if not _LABEL_RE.fullmatch(label):
@@ -170,6 +186,43 @@ class Dictionary:
         if e is not None:
             raise NotRegistrable(f"{token} は、「{e.word}」に使っています。")
         return token
+
+    def check_base(self, kind, letters):
+        """乱数の枝番を付けるときの記号の字を確かめて返す（使えなければ NotRegistrable）。"""
+        if kind not in KINDS:
+            raise ValueError(kind)
+        label = normalize_label(letters)
+        if not label:
+            raise NotRegistrable("記号の字を入れてください（英字・数字・漢字など）。")
+        if not _BASE_RE.fullmatch(label):
+            raise NotRegistrable("記号の字には、文字（英字・漢字・かな）と数字だけを使えます（枝番は自動で付けます）。")
+        return label
+
+    def register_branched(self, words, kind, letters):
+        """words（異なる語の並び）を、記号の字の後ろに乱数の枝番を付けた記号で登録し、記号の並びを返す。枝番は、この文書で
+        使ったことのない数（3桁。足りなければ桁を増やす）から、乱数で選ぶ。順や数から、語どうしの関係を推し量れないように
+        するためである。"""
+        base = self.check_base(kind, letters)
+        words = [trim_selection(w) for w in words]
+        for w in words:
+            self.check(w)
+            if w in self.entries:
+                raise NotRegistrable(f"「{w}」は、すでに {self.entries[w].token} として仮名化しています。")
+        digits = 3
+        while True:
+            pool = [n for n in range(10 ** (digits - 1), 10 ** digits)
+                    if to_wide(f"{base}－{n}") not in self.used[kind]]
+            if len(pool) >= 2 * len(words):     # 選べる数に余りを持たせる（残りから数が分からないように）
+                break
+            digits += 1
+        tokens = []
+        for w, n in zip(words, secrets.SystemRandom().sample(pool, len(words))):
+            token = make_token(kind, to_wide(f"{base}－{n}"))
+            self.entries[w] = Entry(w, kind, token)
+            self._note(token)
+            self.released.pop(token, None)
+            tokens.append(token)
+        return tokens
 
     def reuse_warning(self, token, word):
         """記号 token を語 word に付けるとき、その記号を前に別の語に使っていれば、確かめる文を返す（なければ None）。

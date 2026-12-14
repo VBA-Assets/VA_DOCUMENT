@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from va_document import config, vamd
-from va_document.pdfwriter import read_id
+from va_document.pdffile import read_id
 from va_document.session import Session
 
 REAL = "\n".join([
@@ -121,7 +121,7 @@ def test_import_answer(session, tmp_path):
     sep = vamd.separator_line(session.doc_id, 1, session.settings)
     content, r = session.review_answer("```\n" + sep + "\n" + "\n".join(answer) + "\n```\n", REAL)
     assert r.clean and [k for k, _, _ in r.changes] == ["変更"]
-    text = session.apply_answer(content, REAL)
+    text = session.apply_answer(content)
     assert "否認する。" in text and "甲野太郎" in text
 
 
@@ -172,7 +172,7 @@ def test_open_pdf_without_text_layer(tmp_path):
 
     import pdfcheck
     from va_document.pdfwriter import DEFAULT_FONTS, register_font
-    from va_document.session import NoTextInPdf
+    from va_document.opening import NoTextInPdf
     scan = ImageReader(Image.new("L", (100, 100), 255))
 
     def page(c, ocr=False):
@@ -220,7 +220,7 @@ def test_released_words_are_reported(session):
 def test_renamed_or_moved_pdf_still_opens(session, tmp_path):
     """保存した PDF の名前を変えても（エクスプローラーで）、PDF からも構文ファイルからも開ける。別のフォルダに移した
     PDF は、PDF から開ける（構文ファイルから開くときは、移した先が保存したことのあるフォルダでなければ見つからない）。
-    文書と PDF は、ファイルの名前ではなく文書ID で結ぶため（マニュアルの3.15）。"""
+    文書と PDF は、ファイルの名前ではなく文書ID で結ぶため（マニュアルの5.1）。"""
     pdf = saved(session, tmp_path)
     renamed = pdf.with_name("準備書面（１）提出版.pdf")
     pdf.rename(renamed)

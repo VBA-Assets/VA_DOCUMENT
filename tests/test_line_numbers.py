@@ -1,11 +1,12 @@
 """行番号（VA公用文と同じ：5行ごと、ページごとに 1 から、表の中の行は数えない。2026-10-24 班長指示）。"""
 import pdfcheck
+from reopencheck import rebuild_dictionary
+
 from va_document import vamd
 from va_document.doctypes import DOC_TYPES
 from va_document.document import parse
 from va_document.layout import Typesetter
 from va_document.pdfwriter import LINE_NUMBER_LAST_X, pdf_bytes
-from va_document.recover import rebuild_dictionary
 
 DT = DOC_TYPES["Saiban"]
 

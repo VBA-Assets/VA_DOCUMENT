@@ -75,7 +75,14 @@ def test_nothing_after_right_aligned_paragraph():
     o.accept(o.classify("第１　総論"))
     o.accept(None, align_right=True)
     assert o.stopped and o.classify("第２　別紙") is None
-    o.section_break()
+
+
+def test_restart_reads_numbers_from_the_beginning():
+    """番号を振り直している PDF（改ページの後など）の続きは、restart で、はじめの番号から読む。"""
+    o = Outliner(DOC_TYPES["Saiban"])
+    o.accept(o.classify("第１　総論"))
+    assert o.classify("第１　別紙") is None
+    o.restart()
     assert o.classify("第１　別紙").level == 1
 
 

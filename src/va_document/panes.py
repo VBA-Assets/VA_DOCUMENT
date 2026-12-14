@@ -1,4 +1,4 @@
-"""左右の欄（ナビゲーション・プレビュー・エディター）の並びと幅（2026-11-24 班長指示）。
+"""左右の欄（ナビゲーション・プレビュー・エディター）の並びと幅（2026-11-24 班長指示）と、仮名リストの高さ。
 
 メインの画面（app.MainWindow）の部品（mixin）。self.panes（tk.PanedWindow）・self._nav_pane・self._preview_pane・
 self._work_pane は MainWindow が持つ。
@@ -7,16 +7,20 @@ self._work_pane は MainWindow が持つ。
   ときだけ）、エディター（いつも）の順に並べる。
 ・ナビゲーションを出す・隠すときは、エディターの幅を変えず、プレビューの幅で加減する（プレビューを隠していれば、エディターの
   幅で加減する）。プレビューを出す・隠すときは、ナビゲーションの幅を変えず、エディターの幅で加減する。
-・出すかどうかと、ナビゲーション・プレビューの幅は、この PC の設定に覚え、次に起動したときに戻す。
+・仮名リストは、編集の欄の下に置き、間の境目をドラッグして高さを変える（self._work_rows。2026-12-15 班長指示）。
+・出すかどうかと、ナビゲーション・プレビューの幅、仮名リストの高さは、この PC の設定に覚え、次に起動したときに戻す。
 """
 import time
 import tkinter as tk
+from tkinter import ttk
 
-from . import config
+from . import config, theme
 
 PREVIEW_MIN_WIDTH = 300         # プレビューの幅の最小（画素）
 PREVIEW_DEFAULT_WIDTH = 620     # プレビューを初めて出すときの幅（画素）
 EDITOR_MIN_WIDTH = 560          # エディターの幅の最小（画素）
+EDITOR_MIN_HEIGHT = 150         # エディターの高さの最小（画素）
+LIST_ROWS = 4                   # 仮名リストの既定の高さ（語の行の数）。最小は1行
 SASH_RESTORE_SECONDS = 1.5      # 起動から、欄の幅を置き直す間（秒）
 
 
@@ -119,6 +123,38 @@ class PaneMixin:
         config.save(self.cfg)
         if show:
             self._refresh_navigation()
+
+    # ---------- 仮名リストの高さ ----------
+
+    def _init_list_pane(self):
+        """編集の欄の下に、仮名リストを置く。"""
+        self._list_fitted = None        # 高さを合わせたときの値（境目を動かしたかを見分ける）
+        self._work_rows.add(self._editor_frame, minsize=EDITOR_MIN_HEIGHT, stretch="always")
+        self._add_list_pane()
+        self._work_rows.bind("<Configure>", self._fit_list_pane, add="+")
+        self._work_rows.bind("<ButtonRelease-1>", self._remember_list_height, add="+")
+
+    def _add_list_pane(self):
+        self._work_rows.add(self._dictionary_frame, stretch="never")
+        self._fit_list_pane()
+
+    def _fit_list_pane(self, event=None):
+        """仮名リストを、覚えている高さ（なければ既定の高さ）にする。ウィンドウが低いときは、編集の欄の最小の高さが残る
+        所までに抑える（覚えている高さは変えないので、ウィンドウを高くすれば戻る）。"""
+        if not self.ai_shown():
+            return
+        natural = self._dictionary_frame.winfo_reqheight()
+        least = natural - (LIST_ROWS - 1) * int(ttk.Style(self).lookup(theme.LIST_STYLE, "rowheight"))
+        room = self._work_rows.winfo_height() - int(self._work_rows.cget("sashwidth")) - EDITOR_MIN_HEIGHT
+        self._list_fitted = max(least, min(self.cfg.list_height or natural, room))
+        self._work_rows.paneconfigure(self._dictionary_frame, minsize=least, height=self._list_fitted)
+
+    def _remember_list_height(self, event=None):
+        """境目をドラッグし終えたら、その高さを覚える（設定のファイルには、閉じるときに書く）。"""
+        self.update_idletasks()
+        height = self._dictionary_frame.winfo_height()
+        if self.ai_shown() and height != self._list_fitted:
+            self.cfg.list_height = self._list_fitted = height
 
     # ---------- 起動したときに戻す・閉じるときに覚える ----------
 

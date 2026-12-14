@@ -45,7 +45,7 @@ def front_matter_end(lines):
     return -1
 
 
-def _is_alnum(ch):
+def is_alnum(ch):
     return ch.isascii() and ch.isalnum()
 
 
@@ -58,7 +58,7 @@ def _remove_emphasis(text, report):
             if not skip and check_alnum:
                 before = text[m.start() - 1] if m.start() > 0 else ""
                 after = text[m.end()] if m.end() < len(text) else ""
-                skip = _is_alnum(before) or _is_alnum(after)
+                skip = is_alnum(before) or is_alnum(after)
             if skip:
                 continue
             out.append(text[pos:m.start()])

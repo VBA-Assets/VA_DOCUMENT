@@ -9,7 +9,7 @@
   見出しのレベルのない段落に Word が振った番号は、番号の字を組み立てて、見出しの番号として読めるかを試す（pdfmarkdown.
   _source_mark）。番号もレベルもない段落の先頭に手で打った番号は、PDF と同じく字から読む（VA疑似アウトラインの考え方）。
 ・字の書式：太字・傍点・蛍光ペン。配置：中央・右。字下げ・左インデント：段落のインデント。表：結合したセルは空のセル。
-  目次のフィールドは [TOC]。改ページ・セクション区切りは <<<。ヘッダー・フッターは最初のセクションのものを [HEADER]・
+  目次のフィールドは [TOC]。改ページと Word のセクション区切りは <<<。ヘッダー・フッターは最初のセクションのものを [HEADER]・
   [FOOTER] に、ページ番号のフィールドは、文書の設定のページ番号の位置に。行番号の設定も文書に合わせる。
 ・画像（2026-11-24 班長決定「画像は取り込む」）：［画像］と同じく、付加情報を除いて作り直し（images.from_image）、メモリに
   だけ持つ（保存すると PDF の中に入る。AI には渡らず、構文ファイルには [IMAGE n]{幅} の行だけ）。行内の画像は段落の中の
@@ -35,8 +35,8 @@ from PIL import Image
 
 from . import images
 from . import pdfmarkdown as pm
-from .doctypes import (DOC_TYPES, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED,
-                       PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_NONE, PAGE_NUMBER_TOP_RIGHT, WEB, doc_type_for)
+from .doctypes import (PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED, PAGE_NUMBER_BOTTOM_RIGHT,
+                       PAGE_NUMBER_NONE, PAGE_NUMBER_TOP_RIGHT)
 from .document import IMAGE_MAX
 from .pseudo_outline import BULLET, NUMBER
 
@@ -83,8 +83,14 @@ def _int(el, attr, default=0):
 
 # ---------- スタイル ----------
 
+class _Props:
+    def merged(self, over):
+        """over で決めてある（None でない）項目を重ねたもの。"""
+        return replace(self, **{k: v for k, v in over.__dict__.items() if v is not None})
+
+
 @dataclass
-class _PProps:
+class _PProps(_Props):
     jc: str = None
     left: int = None            # 左インデント（twip）
     left_chars: int = None      # 左インデント（字の 1/100）
@@ -97,20 +103,14 @@ class _PProps:
     outline: int = None
     page_break_before: bool = None
 
-    def merged(self, over):
-        return replace(self, **{k: v for k, v in over.__dict__.items() if v is not None})
-
 
 @dataclass
-class _RProps:
+class _RProps(_Props):
     bold: bool = None
     vanish: bool = None
     dots: bool = None
     highlight: bool = None
     size: float = None          # 字の大きさ（pt）
-
-    def merged(self, over):
-        return replace(self, **{k: v for k, v in over.__dict__.items() if v is not None})
 
     @property
     def flags(self):
@@ -903,19 +903,7 @@ def convert(data, settings):
     layout = _layout(rd)
     hf = rd.header_footer()
     area_lines, page_number = _areas(hf)
-    # 文書の種類：用紙・余白・1行の字数が合う種類があれば、その中から。なければ、Word の見出しのレベルがある文書は今の
-    # 設定の種類（見出しのレベルから記号にするので、どの種類でも記号の数が同じになり、選べないため）、ない文書は、PDF と
-    # 同じく、手で打った番号がいちばん多く当たる種類
-    has_levels = any(b.level for b in layout.blocks)
-    keys = (pm._geometry_types(layout) or ([settings.doc_type] if has_levels else
-                                           [k for k in DOC_TYPES if k != WEB or settings.doc_type == WEB]))
-    best = None
-    for key in keys:
-        lines, marks, exact = pm.to_markdown(layout, doc_type_for(key, settings.one_width))
-        score = (marks, key == settings.doc_type, exact)
-        if best is None or score > best[0]:
-            best = (score, key, lines)
-    (marks, _, _), key, lines = best
+    key, lines, marks = pm.best_markdown(layout, settings, any(b.level for b in layout.blocks))
     # ページ番号・行番号は、Word の文書のとおりにする（ページ番号のフィールドがなければ、ページ番号なし）
     new = replace(settings, doc_type=key, page_number=page_number, line_numbers=layout.line_numbers)
     text = "\n".join(area_lines + lines).strip("\n")

@@ -33,15 +33,14 @@
 ・`[HEADER] ` `[FOOTER] `：行頭に書くと、その段落を本文から外し、ヘッダー（上の余白。ページ番号の直下）・フッター（下の
   余白。ページ番号の直上）に組む（2026-10-25 班長指示。記号の形は班長決定。[TOC] と同じく角かっこの英語。小文字でもよい）。
   配置の記号・->N と一緒に使える（順は問わない。ボタンで付けるときは `[HEADER] --: 文字` の順）。ヘッダーは、その
-  行を書いたセクションの最初のページ（文書の最初のページ、セクション区切りの直後のページ）だけ、フッターはセクションの
-  全ページに出す（「別紙」「付紙」などをヘッダーに書く使い方のため。2026-10-25 班長指示）。本文の行を使わず、見出し・番号・インデントの変換をせず、「最初の見出しを
+  シートの最初のページだけ、フッターはシートの全ページに出す（「別紙」「付紙」などをヘッダーに書く使い方のため。
+  2026-10-25 班長指示）。本文の行を使わず、見出し・番号・インデントの変換をせず、「最初の見出しを
   過ぎたか」「右揃えの段落を過ぎたか」も変えない。組み方は layout.py。
 ・`<<<`：その行だけを書いた行で、ページを改める（見出しの番号は続く。AsciiDoc の改ページの記号と同じ）。
 ・`[TOC]`：その行だけを書いた行に、見出しの3段目までの目次を組む（layout.py。2026-10-24 班長指示。Python-Markdown・
   Typora などの目次の記号と同じ。小文字でもよい）。`[TOC:2]` のように段（1〜9）を書き添えると、その段までを載せる
-  （2026-10-24 班長指示。コロン・数字は全角でもよい）。
-・`<<<=`：セクション区切り。VA公用文のセクション区切りと同じ。ページを改め、見出しの番号を振り直し、
-  「最初の見出しを過ぎたか」「右揃えの段落を過ぎたか」「最初の階層」を初めに戻す（2026-10-23 班長決定）。
+  （2026-10-24 班長指示。コロン・数字は全角でもよい）。`->2 [TOC:2]` のように ->N を前に書くと、目次の全体を右へ N 字
+  ずらす（ページ番号の位置は変えない。2026-12-15 班長指示）。
 ・太字：`**文字**`（同じ行の中で対になったもの。記号の直後・直前が空白のものは除く）。記号を除いた字を太字の範囲とし、
   ＭＳ ゴシックで描く（VA公用文シリーズの VAスタイルの「太字」と同じ。字の幅が変わらない。2026-10-24 班長指示）。
   表のセルの中でも使える。目次の項目には太字を付けない。「**# 見出し**」「**:=: 準備書面**」のように行全体を囲んだものは、
@@ -68,7 +67,7 @@
   clsPreFormatter.ReplaceSpaceWithIndent と同じ）。効くのは、見出し・本文として整えない段落（最初の見出しより前、
   右揃えの段落の後）だけ。見出し・本文・リストは、VA公用文と同じくインデントを付け直す。
 ・最初の見出し（または箇条書き・段落番号）より前の行は、見出しの番号やインデントを付けない（VA公用文の
-  blnSkipUntil）。最初の見出しを過ぎた後に右揃えの段落（「以上」など）が来たら、次のセクション区切りまで、
+  blnSkipUntil）。最初の見出しを過ぎた後に右揃えの段落（「以上」など）が来たら、そのシートの終わりまで、
   見出し・箇条書きの記号を変換せず、インデントも付け直さない（VA公用文の blnStopAfter。2026-10-23 班長決定）。
 
 記号の読み取り方（正規表現・記号の一覧）は、このモジュールにまとめる。エディターの色付け・ボタン（editor_ops.py）、
@@ -84,7 +83,7 @@ from .doctypes import number_text
 
 # 段落の種類
 HEADING, BODY, BULLET, NUMBER = "heading", "body", "bullet", "number"
-PAGE_BREAK, SECTION_BREAK, BLANK, TABLE = "pagebreak", "section", "blank", "table"
+PAGE_BREAK, BLANK, TABLE = "pagebreak", "blank", "table"
 TOC = "toc"                 # 目次（[TOC] だけの行）
 IMAGE = "image"             # 画像（[IMAGE 1]{30} の行）
 # 配置
@@ -101,8 +100,7 @@ LEFT_INDENT_MARK = "->1 "   # ［インデント］で付ける記号
 HEADER, FOOTER = "header", "footer"
 HEADER_MARK, FOOTER_MARK = "[HEADER] ", "[FOOTER] "
 AREA_MARK_RE = re.compile(r"\[(header|footer)\](?: |$)", re.I)
-PAGE_BREAK_MARK, SECTION_BREAK_MARK = "<<<", "<<<="
-_LINE_MARKS = {PAGE_BREAK_MARK: PAGE_BREAK, SECTION_BREAK_MARK: SECTION_BREAK}
+PAGE_BREAK_MARK = "<<<"
 TOC_LEVELS = 3              # 目次に載せる見出しの段の既定（Word の「自動作成の目次 1」と同じ）
 _TOC_RE = re.compile(r"\[(?i:toc)(?:[:：]([1-9１-９]))?\]")
 TOC_MARK = "[TOC:3]"        # ［目次］で入れる記号
@@ -305,23 +303,26 @@ def squeezed_numbers(paras, pi):
 
 
 def line_mark(s):
-    """その行だけを書く記号（<<< <<<= [TOC] [TOC:2]）なら (段落の種類, 目次の段)、
-    そうでなければ (None, 0)。s は前後の空白を除いた行。"""
+    """その行だけを書く記号（<<< [TOC] [TOC:2] ->2 [TOC]）なら (段落の種類, 目次の段, 目次の左インデントの字数〔なければ None〕)、
+    そうでなければ (None, 0, None)。s は前後の空白を除いた行。"""
     wrap = leading_wrap(s)
     while wrap and len(s) > 2 * len(wrap) and s.endswith(wrap):
         # 太字・蛍光ペン・傍点の記号で囲んだもの（**<<<**）も記号とする（2026-10-24 班長指示）
         s = s[len(wrap):-len(wrap)]
         wrap = leading_wrap(s)
-    if s in _LINE_MARKS:
-        return _LINE_MARKS[s], 0
+    if s == PAGE_BREAK_MARK:
+        return PAGE_BREAK, 0, None
+    left = LEFT_INDENT_RE.match(s)         # ->N は目次だけに付けられる
+    if left:
+        s = s[left.end():].strip()
     m = _TOC_RE.fullmatch(s)
     if m:
-        return TOC, int(m.group(1)) if m.group(1) else TOC_LEVELS     # int は全角の数字も読む
-    return None, 0
+        return TOC, int(m.group(1) or TOC_LEVELS), int(left.group(1)) if left else None     # int は全角の数字も読む
+    return None, 0, None
 
 
 def is_line_mark(line):
-    """その行だけを書く記号（<<< <<<= [TOC] [TOC:2] など）の行か。"""
+    """その行だけを書く記号（<<< [TOC] [TOC:2] など）の行か。"""
     return line_mark(line.strip())[0] is not None
 
 
@@ -577,14 +578,38 @@ def table_follows(paras):
     for p in reversed(paras):
         if p.kind == BLANK or p.area:
             continue
-        return p if p.kind in (BULLET, NUMBER) or p.left_indent is not None else None
+        return p if p.kind in (BULLET, NUMBER) or (p.left_indent is not None and p.kind != TOC) else None
     return None
 
 
-def parse(lines, dt):
-    """マークダウンの行のリストを段落のリストにする。dt は文書の種類（DocType）。"""
+def advance(dt, counters, level):
+    """レベル level の見出しの番号を1つ進める（counters を書き換える。振り直した後の最初は、開始番号から）。下の階層のうち、この
+    階層以上で振り直すもの（リスト開始レベルがこの階層以上）を振り直す。"""
+    counters[level - 1] = counters[level - 1] + 1 if counters[level - 1] else dt.start_at[level - 1]
+    for k in range(level, 9):
+        if dt.reset_on[k] and dt.reset_on[k] >= level:
+            counters[k] = 0
+
+
+def heading_number(dt, counters, level):
+    """レベル level の見出しに付く番号の字。技術文書の「1.2.」のように上のレベルの番号をつなげる書式で、上のレベルの見出しが
+    まだないときは、その数字と後ろの「.」を省く（「.2.」とせず「2.」。2026-12-15 班長指摘）。"""
+    num = dt.number_formats[level - 1]
+    for k in range(level - 1):
+        if not counters[k]:
+            num = re.sub(f"%{k + 1}[^%]*(?=%)", "", num)
+    for k in range(9):
+        num = num.replace(f"%{k + 1}", number_text(dt.number_styles[k], counters[k]) if counters[k] else "")
+    return num
+
+
+def parse(lines, dt, counters=None):
+    """マークダウンの行のリストを段落のリストにする。dt は文書の種類（DocType）。
+
+    counters は、見出しの番号の数え（段ごとに、いちばん新しい番号。9段）。渡すと、その続きから番号を付け、終わりの値に書き換える
+    （見出し番号連続。前のテキストのシートの続き）。None なら、はじめから。"""
     paras = []
-    counters = [0] * 9
+    counters = [0] * 9 if counters is None else counters
     current = 0
     seen = False            # 最初の見出しまたはリストを過ぎたか（VA公用文の blnAfterHeading）
     stopped = False         # 見出しの後の右揃えの段落を過ぎたか（VA公用文の blnAfterAlignRight）
@@ -608,13 +633,10 @@ def parse(lines, dt):
                                   follows=table_follows(paras), src_line=src, src_end=j - 1))
                 i = j
                 continue
-        kind, toc_levels = line_mark(line.strip())
+        kind, toc_levels, toc_left = line_mark(line.strip())
         if kind:
             # 目次の段落の level は、載せる見出しの段
-            paras.append(Para("", kind=kind, level=toc_levels, src_line=src))
-            if kind == SECTION_BREAK:
-                counters = [0] * 9
-                current, seen, stopped = 0, False, False
+            paras.append(Para("", kind=kind, level=toc_levels, left_indent=toc_left, src_line=src))
             continue
         line, indent = split_leading_space(line)
         line = move_wraps_after_marks(line, lists=not stopped)  # 「**:=: 準備書面**」「**# 見出し**」
@@ -645,16 +667,8 @@ def parse(lines, dt):
             level = len(m_head.group(1))
             line = line[m_head.end():]
             seen = True
-            # 番号を進める（振り直した後の最初は開始番号から）
-            counters[level - 1] = counters[level - 1] + 1 if counters[level - 1] else dt.start_at[level - 1]
-            # 下の階層のうち、この階層以上で振り直すもの（リスト開始レベルがこの階層以上）を振り直す
-            for k in range(level, 9):
-                if dt.reset_on[k] and dt.reset_on[k] >= level:
-                    counters[k] = 0
-            num = dt.number_formats[level - 1]
-            for k in range(9):
-                num = num.replace(f"%{k + 1}", number_text(dt.number_styles[k], counters[k]) if counters[k] else "")
-            p = Para(line, kind=HEADING, level=level, number=num, one_width=dt.one_width)
+            advance(dt, counters, level)
+            p = Para(line, kind=HEADING, level=level, number=heading_number(dt, counters, level), one_width=dt.one_width)
             current = level
         elif not stopped and left_indent is None and line.startswith("- "):
             seen = True

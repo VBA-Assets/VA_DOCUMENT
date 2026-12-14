@@ -127,6 +127,6 @@ class ImageMixin:
         end = self._insert_block(lines) + len(lines) - 1
         self.text.mark_set("insert", f"{end}.end")
         self.text.see("insert")
-        self.status.configure(text=f"画像を {len(lines)} つ入れました（{'、'.join(lines)}）。幅は、エディターで"
+        self.status.configure(text=f"画像を {len(lines)} つ入れました（{'、'.join(lines)}）。幅は、テキストの欄で"
                                    "{ } の中の字数を直して変えられます。Ctrl+Z で入れる前に戻せます。")
         self.refresh()

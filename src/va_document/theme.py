@@ -167,6 +167,7 @@ def apply_theme(root):
     style.map("Accent.TButton", bordercolor=[("disabled", BORDER), ("!disabled", ACCENT)])
     # 配置などの小さいボタン
     style.configure("Small.TButton", padding=(8, 1), width=-4)
+    style.configure("SmallIcon.TButton", padding=(4, 1), width=0)       # アイコンだけのもの（icons.ICON_ONLY）
     # 2つのうち1つを選ぶ切り替え（エディターの上の［構文］［書式付き］。メモ帳の表示の切り替えにならう。2026-12-06 班長指示）。
     # 形は小さいボタンと同じで、選んでいる側の地を押下の濃い青にする（クリックで選ぶラジオボタン。□や○は出さない）
     seg_states = [("selected", PRESSED_BG), ("active", HOVER_BG), ("!selected", CONTROL_BG)]
@@ -194,6 +195,11 @@ def apply_theme(root):
     # 囲みの枠（「AI 連携」の組・印刷プレビューのページ。1画素の灰色。内側の線は地と同じ白にして、枠を1本に見せる）
     style.configure("Border.TFrame", background=FIELD_BG, borderwidth=1, relief="solid", bordercolor=BORDER,
                     lightcolor=FIELD_BG, darkcolor=FIELD_BG)
+    # アイコン付きの一覧：コネクタの［線の種類］と、配置（メニューを開くボタン。選択欄と同じ白い地と灰色の枠にし、重ねると淡い青。テーブルで足した）
+    style.configure("IconList.TMenubutton", background=FIELD_BG, bordercolor=BORDER, lightcolor=FIELD_BG,
+                    darkcolor=FIELD_BG, arrowcolor=TEXT, padding=(4, 1), relief="solid")
+    style.map("IconList.TMenubutton", background=[("active", HOVER_BG)], lightcolor=[("active", HOVER_BG)],
+              darkcolor=[("active", HOVER_BG)], bordercolor=[("active", ACCENT), ("focus", ACCENT)])
 
     style.configure("Note.TLabel", foreground=NOTE)
     # 白い地の欄の中に置く注記（ナビゲーションの「見出しがありません」）
@@ -221,6 +227,10 @@ def apply_theme(root):
     style.configure("Treeview", background=FIELD_BG, fieldbackground=FIELD_BG, foreground=TEXT,
                     bordercolor=BORDER, lightcolor=FIELD_BG, darkcolor=FIELD_BG, rowheight=20)
     style.map("Treeview", background=[("selected", PRESSED_BG)], foreground=[("selected", TEXT)])
+    # ナビゲーションの項目：画像（シートの印・見出しの字下げ）を、開く・畳む三角の左に置く（navigation.py）
+    style.layout(LIST_STYLE + ".Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}), ("Treeitem.indicator", {"side": "left", "sticky": ""}),
+        ("Treeitem.text", {"side": "left", "sticky": ""})]})])
     style.map(LIST_STYLE, background=[("selected", CURRENT_LINE_BG)], foreground=[("selected", TEXT)])
     # 一覧の見出し行は、地の色を付けず（一覧と同じ白）、下に細い線を1本引く（選んだ行の薄い灰色と見分けるため。
     # 2026-11-27 班長指示。それまでは灰色の地で、列ごとに枠で区切り、マウスを重ねると淡い青になった）。ttk の見出しには

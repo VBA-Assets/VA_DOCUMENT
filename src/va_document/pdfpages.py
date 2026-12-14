@@ -34,19 +34,21 @@ class Pixels:
 
 
 class PdfPages:
-    """PDF（バイト列）のページ。使い終わったら close する（with でも使える）。"""
+    """PDF（バイト列）のページ。2つ以上の PDF を渡すと、続けて並べたものとして扱う。使い終わったら close する（with でも使える）。"""
 
-    def __init__(self, data):
-        self._doc = pdfium.PdfDocument(data)
+    def __init__(self, *data):
+        self._docs = [pdfium.PdfDocument(d) for d in data]
+        self._places = [(doc, k) for doc in self._docs for k in range(len(doc))]    # ページごとの (PDF, その中の何ページ目か)
         self._pages = {}
         self.closed = False
 
     def __len__(self):
-        return len(self._doc)
+        return len(self._places)
 
     def _page(self, k):
         if k not in self._pages:
-            self._pages[k] = self._doc[k]
+            doc, at = self._places[k]
+            self._pages[k] = doc[at]
         return self._pages[k]
 
     def size(self, k=0):
@@ -81,7 +83,8 @@ class PdfPages:
         for p in self._pages.values():
             p.close()
         self._pages.clear()
-        self._doc.close()
+        for doc in self._docs:
+            doc.close()
         self.closed = True
 
     def __enter__(self):

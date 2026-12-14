@@ -12,7 +12,9 @@ from va_document.doctypes import DEFAULT_DOC_TYPE, DOC_TYPES, NAIYOU
 from va_document.document import IMAGE, image_mark, image_numbers, parse
 from va_document.layout import Typesetter
 from va_document.layout_blocks import WRAP_GAP, WRAP_MIN
-from va_document.pdfwriter import IMAGE_KEY, pdf_bytes, read_images
+from va_document.pdffile import IMAGE_KEY, read_images
+from va_document.pdfwriter import pdf_bytes
+from va_document.pdftext import pdf_chars
 from va_document.recover import pdf_body_text
 from va_document.session import Session
 
@@ -224,7 +226,7 @@ def test_pdf_images_round_trip_with_numbers(tmp_path):
     # 同じ中身の 1・3 は1つにまとまり、番号は配列
     assert sorted(map(str, pdfcheck.image_marks(path, IMAGE_KEY))) == ["2", "[1, 3]"]
     # 画像は字を持たないので、構文ファイルとの突き合わせの字は変わらない
-    assert pdf_body_text(str(path), ts)[0] == "本文。"
+    assert pdf_body_text(pdf_chars(str(path)), ts)[0] == "本文。"
 
 
 # ---------- 保存と開き直し ----------

@@ -54,12 +54,6 @@ def test_headings_skip_lines_that_are_not_headings():
     assert heads("##")[0].label == "１"                    # 字のない見出しは、番号だけ
 
 
-def test_section_break_ends_range():
-    """セクション区切りで範囲が終わる。区切りをまたいで親子にしない。"""
-    hs = heads("# 一\n本文\n<<<=\n## 二\n本文")
-    assert [(h.label, h.parent, h.end) for h in hs] == [("第１　一", -1, 2), ("１　二", -1, 5)]
-
-
 def test_move_keeps_blank_line_before_headings():
     """見出しを範囲ごと動かす。見出しの前を1行あけた書き方で、入れ替えても空行が崩れない。"""
     text = "前文\n\n## Ａ\n本文Ａ\n\n## Ｂ\n本文Ｂ\n\n## Ｃ\n本文Ｃ\n"

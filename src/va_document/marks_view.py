@@ -8,7 +8,7 @@
 入れたときに記号を出すのか、書式を当てるのかが読み分けにくかった。以下の［マークダウン］を外したときは［書式付き］と読む。
 
 ・隠す記号：見出し（#）・箇条書き（- ）・段落番号（1. ）・配置（:=: :-: --: ）・->N と、その前後の字下げの空白、字を囲む
-  記号（** == * と均等割付の [ ]{N}）。表の | と区切りの行、改ページ・セクション区切り・目次・画像の行、[HEADER] [FOOTER] は、
+  記号（** == * と均等割付の [ ]{N}）。表の | と区切りの行、改ページ・目次・画像の行、[HEADER] [FOOTER] は、
   隠さない（行の働きそのものを示す記号なので）。表のセル・ヘッダー・フッターの中の字を囲む記号は隠す。仮名化の記号
   （〔人名Ａ〕など）は、AI に渡る形を見せるため、いつも出す。
 ・当てる書式：中央・右は行の配置、それ以外は、PDF と同じ左の位置（layout.Typesetter.indents。字数をエディターの字の幅に
@@ -84,8 +84,11 @@ class MarksViewMixin:
         """［構文］（marks_var が True）なら記号を出し、［書式付き］（False）なら隠す（この PC の設定に覚える）。"""
         self.cfg.show_marks = bool(self.marks_var.get())
         config.save(self.cfg)
-        self._apply_marks_view()
-        self.text.focus_set()
+        if self.table_active():
+            self.table_pane.grid.redraw()
+        else:
+            self._apply_marks_view()
+        self.focus_editor()
 
     # ---------- 見せ方を求める ----------
 

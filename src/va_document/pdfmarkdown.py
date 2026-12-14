@@ -16,8 +16,8 @@
 ・字下げ：見出し・本文として整えない段落（最初の見出しより前・右揃えの段落の後）は、行頭の全角空白（1行目の字下げ）と
   ->N（左インデント）で戻す。見出し・本文は、組むときに VA公用文と同じインデントが付くので、戻さない。
 ・表：罫線で囲まれた表（2行・2列以上）を、マークダウンの表にする。
-・改ページ：ページの下が4行以上あいていれば、改ページ（<<<）。改ページの後で見出しの番号が振り直されていれば、
-  セクション区切り（<<<=）。
+・改ページ：ページの下が4行以上あいていれば、改ページ（<<<）。改ページの後で見出しの番号が振り直されていても
+  見出しにする（組むと、番号は前からの続きになる。Ver440 まではセクション区切りを入れていた）。
 ・太字：太字の書体（名前に Bold）や、明朝の文書の中のゴシック（VA Document の太字）の字を **字** にする。
 ・ページ番号（ページの上下の端の数字だけの行）・行番号（左の余白の小さい数字）は、字から除き、文書の設定（ページ番号の
   位置・行番号）に戻す。
@@ -28,22 +28,20 @@ Word の文書（.docx）の取り込み（docxmarkdown.py。Ver420）も、段�
 持つ。
 """
 import copy
-import io
 import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 
-import pdfplumber
-
+from .cleanup import is_alnum
 from .doctypes import (DOC_TYPES, MM, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED,
                        PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_NONE, PAGE_NUMBER_TOP_RIGHT, TITLE_CENTER, TITLE_JUSTIFY,
-                       WEB, doc_type_for)
-from .document import (AREA_MARK_RE, HEADING_MARK_RE, IMAGE_RE, LEFT_INDENT_RE, LIST_MARK_RE, is_line_mark,
-                       is_table_line, split_inline_full, split_lead_marks)
-from .pdftext import _kangxi
-from .pseudo_outline import BULLET, COMPOSITE, HEADING, NUMBER, Mark, Outliner, same_form
+                       WEB, doc_type_for, page_number_text)
+from .document import (AREA_MARK_RE, FOOTER_MARK, HEADER_MARK, HEADING_MARK_RE, IMAGE_RE, LEFT_INDENT_RE, LIST_MARK_RE,
+                       is_line_mark, is_table_line, split_inline_full, split_lead_marks)
+from .pdffile import placed_images, take_number
+from .pdftext import _kangxi, open_pdf
+from .pseudo_outline import BULLET, COMPOSITE, HEADING, Mark, Outliner, same_form
 
 # 段落の種類（Block.kind）。IMAGE は画像の行（Word の文書の取り込み。docxmarkdown.py）
 TEXT, TABLE, PAGE_BREAK, IMAGE = "text", "table", "pagebreak", "image"
@@ -81,6 +79,7 @@ class Row:
     chars: list             # [(字, 書式)]（書式は太字か〔PDF〕か、BOLD・DOTS・HIGHLIGHT の和〔Word〕。字の間の広いあきは、
                             # 全角空白・半角空白にしてある）
     pdf_chars: list = None  # PDF の字（描いた空白を含む。左から）
+    unit: int = None        # 段落の印（MCID。convert_sheet だけ）。あれば、段落の続きかを、印で決める
 
     @property
     def text(self):
@@ -113,16 +112,12 @@ class Block:
         return max((r.size for r in self.rows), default=0)
 
 
-def _alnum(ch):
-    return ch.isascii() and ch.isalnum()
-
-
 def _join_rows(rows):
     """段落の行をつないだ字。英数字の語が行の境目で分かれていれば（「ABC」「Cloud」）、間に半角空白を補う
     （行の境目の空白は、PDF に描かれないため）。"""
     out = []
     for r in rows:
-        if out and r.chars and _alnum(out[-1][0]) and _alnum(r.chars[0][0]):
+        if out and r.chars and is_alnum(out[-1][0]) and is_alnum(r.chars[0][0]):
             out.append((" ", False))
         out += r.chars
     return out
@@ -152,11 +147,6 @@ class Converted:
 
 
 # ---------- PDF を読む ----------
-
-def _open(path):
-    # ファイルを開いたままにしない（読み終えたら閉じ、保存し直しを妨げない）
-    return pdfplumber.open(io.BytesIO(Path(path).read_bytes()))
-
 
 def _is_bold(fontname, body_font):
     """太字の字か。名前に Bold などが入った書体、または本文が明朝の文書の中のゴシック（VA Document の太字）。"""
@@ -288,7 +278,7 @@ def _pitch(pages, size):
 
 def read_layout(path):
     """PDF を読み、段落（Block）のリストと、本文の範囲・ページ番号・行番号を返す。"""
-    with _open(path) as pdf:
+    with open_pdf(path) as pdf:
         pages, images, page_size = [], False, None
         for page in pdf.pages:
             x0, top0, x1, bottom0 = page.bbox
@@ -307,12 +297,7 @@ def read_layout(path):
     sizes = Counter(round(c["size"], 1) for c in ink)
     size = min(s for s, n in sizes.items() if n >= 0.2 * len(ink)) if any(
         n >= 0.2 * len(ink) for n in sizes.values()) else sizes.most_common(1)[0][0]
-    fonts = Counter(c["fontname"] for c in ink if round(c["size"], 1) == size)
-    body_font = fonts.most_common(1)[0][0]
-    # 明朝の字が2割以上あれば、本文は明朝（太字の多い文書で、太字のゴシックを本文と取り違えないように）
-    mincho = [f for f, n in fonts.most_common() if _is_mincho(f) and n >= 0.2 * sum(fonts.values())]
-    if mincho:
-        body_font = mincho[0]
+    body_font = _body_font(ink, size)
     line_numbers = False
     cleaned = []
     for height, chars, tables in pages:
@@ -329,12 +314,17 @@ def read_layout(path):
         body = [r for rows, _ in page_rows for r in rows]
     left = min(r.left for r in body) if body else 0
     right = _right_edge(body, left, pitch, size, (page_size or A4)[0])
-    for rows, _ in page_rows:
-        for r in rows:
-            if _is_full(r, right, pitch):
-                r.chars = _row_chars(r.pdf_chars, pitch, body_font, full=True)
+    _read_full_rows(page_rows, right, pitch, body_font)
     blocks = _blocks(page_rows, left, right, pitch, lp, (page_size or A4)[1])
     return Layout(blocks, page_size, left, right, pitch, size, page_number, line_numbers, images)
+
+
+def _body_font(ink, size):
+    """本文（大きさ size の字）の書体の名前。明朝の字が2割以上あれば、本文は明朝（太字の多い文書で、太字のゴシックを本文と
+    取り違えないように）。"""
+    fonts = Counter(c["fontname"] for c in ink if round(c["size"], 1) == size)
+    mincho = [f for f, n in fonts.most_common() if _is_mincho(f) and n >= 0.2 * sum(fonts.values())]
+    return mincho[0] if mincho else fonts.most_common(1)[0][0] if fonts else ""
 
 
 def _line_pitch(pages, size):
@@ -376,6 +366,14 @@ def _take_page_numbers(page_rows, lp, page_size):
     if re.search(r"[-－−―‐ー–—]", sample.text):
         return PAGE_NUMBER_BOTTOM_CENTER_DECORATED, out
     return PAGE_NUMBER_BOTTOM_CENTER, out
+
+
+def _read_full_rows(page_rows, right, pitch, body_font):
+    """右の端まで詰まった行の字を、読み直す（_row_chars の full）。"""
+    for rows, _ in page_rows:
+        for r in rows:
+            if _is_full(r, right, pitch):
+                r.chars = _row_chars(r.pdf_chars, pitch, body_font, full=True)
 
 
 def _right_edge(rows, left, pitch, size, width):
@@ -434,7 +432,8 @@ def _continues(block, b, left, right, pitch, lp):
 
 
 def _blocks(page_rows, left, right, pitch, lp, height):
-    """行を段落にまとめる。表は、表の上端の位置に入れる。"""
+    """行を段落にまとめる。page_rows は、ページごとの (行, 表〔_tables の形。画像は、セルの代わりに画像の行の字を入れる〕)。表と
+    画像は、上端の位置に入れる。"""
     blocks = []
     # 本文の下端：ページの最後の行のうち、いちばん下のもの（どのページも短い文書では、用紙の高さの8割とみる）
     bottom = max([max([r.base for r in rows] + [t[1] for t in tables]) for rows, tables in page_rows
@@ -445,13 +444,18 @@ def _blocks(page_rows, left, right, pitch, lp, height):
         items.sort(key=lambda x: x[0])
         for _, item in items:
             if isinstance(item, tuple):
-                blocks.append(Block(TABLE, cells=item[3]))
+                blocks.append(Block(IMAGE, line=item[3]) if isinstance(item[3], str) else Block(TABLE, cells=item[3]))
                 prev_row = None
                 continue
             r = item
             cur = blocks[-1] if blocks and blocks[-1].kind == TEXT else None
-            if cur is not None and prev_row is not None and _continues(cur, r, left, right, pitch, lp):
-                if _NUMBER_LIKE_RE.match(same_form(r.text)):
+            if r.unit is not None and cur is not None and prev_row is not None and prev_row.unit is not None:
+                follows, marked = r.unit == prev_row.unit, True
+            else:
+                follows = cur is not None and prev_row is not None and _continues(cur, r, left, right, pitch, lp)
+                marked = False
+            if follows:
+                if not marked and _NUMBER_LIKE_RE.match(same_form(r.text)):
                     blocks.append(Block(TEXT, [r], soft=True))
                 else:
                     cur.rows.append(r)
@@ -620,9 +624,12 @@ def _source_mark(b, text, o):
     return True, Mark(b.list_kind, 0, 0)
 
 
-def to_markdown(layout, dt):
-    """Layout を、文書の種類 dt の記号でマークダウンにする。(行のリスト, 記号にした数, 全角・半角も同じだった数)。"""
+def to_markdown(layout, dt, counters=None):
+    """Layout を、文書の種類 dt の記号でマークダウンにする。(行のリスト, 記号にした数, 全角・半角も同じだった数)。counters は、
+    見出しの番号の続き（document.parse と同じ。書き換えない）。"""
     o = Outliner(dt)
+    if counters is not None:
+        o.counters = list(counters)
     items, title_done = [], False
     sizes = _heading_sizes(layout) if dt.web else {}
     for i, b in enumerate(layout.blocks):
@@ -652,14 +659,12 @@ def to_markdown(layout, dt):
         decided, mark = _source_mark(b, text, o)
         if not decided:
             mark = o.classify(text) if not dt.web else _size_heading(b, sizes, o)
-            if (mark is None and items and items[-1].lines == ["<<<"] and o.seen and not dt.web):
-                # 改ページの後で、見出しの番号が振り直されていれば、セクション区切り
-                fresh = Outliner(dt)
-                again = fresh.classify(text)
+            if mark is None and items and items[-1].lines == ["<<<"] and o.seen and not o.stopped and not dt.web:
+                # 改ページの後で番号が振り直されている見出し
+                again = Outliner(dt).classify(text)
                 if again is not None and again.kind in (HEADING, COMPOSITE):
-                    items[-1].lines = ["<<<="]
-                    o.section_break()
-                    mark = o.classify(text)
+                    o.restart()
+                    mark = again
             if b.soft and mark is None and items and items[-1].block is not None:
                 # 番号らしいもので始まるので分けた行が、番号ではなかった：前の段落の続きに戻す
                 prev = items[-1]
@@ -753,15 +758,14 @@ def _geometry_types(layout):
     return found
 
 
-def convert(path, settings):
-    """PDF を読み、マークダウンにする。settings は今の文書の設定（vamd.Settings。文書の種類が決めきれないときに使う）。
-    字が1つもなければ None。"""
-    layout = read_layout(path)
-    if layout is None:
-        return None
-    # 用紙・余白の合う種類がなければ（ほかのソフトで作った PDF）、すべての種類で試す。ただし、ウェブ文書は、今の設定が
-    # ウェブ文書のときだけ（字の大きい表題だけで、ウェブ文書が選ばれないように）
-    keys = _geometry_types(layout) or [k for k in DOC_TYPES if k != WEB or settings.doc_type == WEB]
+def best_markdown(layout, settings, has_levels=False):
+    """文書の種類ごとにマークダウンにし、いちばんよく当たる種類の (種類, 行, 記号にした数) を返す。
+
+    用紙・余白・1行の字数の合う種類があれば、その中から選ぶ。なければ（ほかのソフトで作った PDF など）、すべての種類で試す。ただし、
+    ウェブ文書は、今の設定がウェブ文書のときだけ（字の大きい表題だけで、ウェブ文書が選ばれないように）。has_levels（Word の見出しの
+    レベルがある文書）なら、どの種類でも記号の数が同じになり選べないので、今の設定の種類にする。"""
+    keys = _geometry_types(layout) or ([settings.doc_type] if has_levels else
+                                       [k for k in DOC_TYPES if k != WEB or settings.doc_type == WEB])
     best = None
     for key in keys:
         lines, marks, exact = to_markdown(layout, doc_type_for(key, settings.one_width))
@@ -769,6 +773,88 @@ def convert(path, settings):
         if best is None or score > best[0]:
             best = (score, key, lines)
     (marks, _, _), key, lines = best
+    return key, lines, marks
+
+
+def convert(path, settings):
+    """PDF を読み、マークダウンにする。settings は今の文書の設定（vamd.Settings。文書の種類が決めきれないときに使う）。
+    字が1つもなければ None。"""
+    layout = read_layout(path)
+    if layout is None:
+        return None
+    key, lines, marks = best_markdown(layout, settings)
     new = replace(settings, doc_type=key, page_number=layout.page_number, line_numbers=layout.line_numbers)
     text = "\n".join(lines).strip("\n")
     return Converted(text, new.normalized(), marks, layout.images)
+
+
+# ---------- VA Document の PDF の、1枚のテキストのシートを作り直す（構文ファイルがないとき。設計書の3.4） ----------
+
+def convert_sheet(pages, ts, shown, counters, used):
+    """VA Document の PDF の、1枚のテキストのシートのページ（pdfplumber の並び）を、マークダウンにする。
+
+    見出しなどの戻し方は、構文ファイルのない PDF を開くとき（convert）と同じ。文書の設定が分かっていて、空白と段落の印も PDF に
+    描いてあるので、本文の範囲・字の送り・ページ番号・空白・段落の切れ目は、字の位置から推し量らずに決める。ts は文書の設定の
+    Typesetter、shown は (最初のページに印字した番号, 総数)、counters は見出しの番号の続き、used は、もう使った画像の番号の集まり
+    （使った番号を足す）。"""
+    left, pitch, size = ts.margin_left, ts.pitch, ts.font_size
+    top, bottom = ts.margin_top, ts.margin_top + ts.lines_page * ts.line_pitch
+    right = left + ts.text_w - (pitch - size)           # 最後の字の右端
+    texts = [_drop_page_number(page.chars, ts.page_number, shown[0] + k, shown[1]) for k, page in enumerate(pages)]
+    body_font = _body_font([c for chars in texts for c in chars if not c["text"].isspace()], round(size, 1))
+    page_rows, heads, feet = [], [], []
+    for k, (page, chars) in enumerate(zip(pages, texts)):
+        height = float(page.height)
+        inner, head, foot = [], [], []
+        for c in chars:
+            base = height - c["matrix"][5]
+            if base <= top:
+                head.append(c)
+            elif base > bottom + 1:
+                foot.append(c)
+            elif c["x0"] >= left - 1:                   # 本文の左端より左は、行番号
+                inner.append(c)
+        rows_of = lambda cs: [_as_drawn(r, body_font) for r in _rows(k, cs, size, pitch, body_font, height)]
+        tables = _tables(page)
+        body = rows_of([c for c in inner if not any(_inside(c, t[2]) for t in tables)])
+        pictures = [(box[1], box[3], box, _image_line(take_number(numbers, used), box, left, right, pitch))
+                    for numbers, box in placed_images(page)]
+        page_rows.append((body, tables + pictures))
+        heads, feet = heads or rows_of(head), feet or rows_of(foot)
+    blocks = _blocks(page_rows, left, right, pitch, ts.line_pitch, float(pages[0].height))
+    layout = Layout(blocks, (float(pages[0].width), float(pages[0].height)), left, right, pitch, size, ts.page_number, False, False)
+    lines = to_markdown(layout, ts.dt, counters)[0]
+    areas = [_area_line(mark, r, left, right, pitch) for mark, rows in ((HEADER_MARK, heads), (FOOTER_MARK, feet)) for r in rows]
+    return "\n".join(areas + "\n".join(lines).strip("\n").split("\n"))
+
+
+def _as_drawn(r, body_font):
+    """行の字を、描いたとおり（空白も）にし、段落の印を付ける。行頭の空白は除く（字下げは、字の位置から決める）。"""
+    chars = [(ch, _is_bold(c["fontname"], body_font)) for c in r.pdf_chars for ch in _kangxi(c["text"])]
+    start = next(k for k, (ch, _) in enumerate(chars) if not ch.isspace())
+    return replace(r, chars=chars[start:], unit=r.pdf_chars[0].get("mcid"))
+
+
+def _drop_page_number(chars, style, number, total):
+    """ページの字から、ページ番号（ページの最後に描く。pdfwriter）を除く。"""
+    text = page_number_text(style, number, total) if style != PAGE_NUMBER_NONE else ""
+    return chars[:-len(text)] if text and "".join(c["text"] for c in chars[-len(text):]) == text else chars
+
+
+def _area_line(mark, r, left, right, pitch):
+    """ヘッダー・フッターの1行。"""
+    align = "--: " if _is_right(r, left, right, pitch) else ":-: " if _is_center(r, left, right, pitch) else ""
+    return f"{mark}{align}{_inline(r.chars)}"
+
+
+def _image_line(number, box, left, right, pitch):
+    """画像の行。幅は字数にし、左に置いた画像の位置は ->N で書く（見出しのレベルによる左インデントに頼らない）。"""
+    x0, _, x1, _ = box
+    start, width = round((x0 - left) / pitch), max(1, round((x1 - x0) / pitch))
+    if start > 0 and abs(x1 - right) <= FULL * pitch:
+        lead = "--: "
+    elif start > 0 and abs((x0 + x1) / 2 - (left + right) / 2) <= 0.3 * pitch:
+        lead = ":-: ->0 "
+    else:
+        lead = f"->{max(0, start)} "
+    return f"{lead}[IMAGE {number}]{{{width}}}"

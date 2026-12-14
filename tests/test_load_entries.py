@@ -6,7 +6,8 @@ import pytest
 from va_document import config
 from va_document.pseudonym import Dictionary, Entry
 from va_document.recover import PdfMismatch
-from va_document.session import OtherFileMissing, Session
+from va_document.opening import OtherFileMissing
+from va_document.session import Session
 
 FIRST = "\n".join([
     "原告　甲野太郎",

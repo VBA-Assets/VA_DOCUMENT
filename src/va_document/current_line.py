@@ -29,7 +29,9 @@ class CurrentLineMixin:
         self._current_line_at = None        # 強調している行（エディターの行の番号）
         for seq in ("<Key>", "<KeyRelease>", "<Button-1>", "<B1-Motion>", "<ButtonRelease-1>", "<<Modified>>"):
             self.text.bind(seq, lambda e: self._schedule_current_line(), add="+")
-        self.after(CURRENT_LINE_WATCH_MS, self._watch_current_line)
+        if "_watching_line" not in self.__dict__:      # 見回りは、入力欄がいくつあっても1つ
+            self._watching_line = True
+            self.after(CURRENT_LINE_WATCH_MS, self._watch_current_line)
 
     def _lower_current_line(self):
         """現在行の地の色を、ほかのすべての印の下に置く（印の色を付け終えてから呼ぶ。app._build_editor）。"""
@@ -49,6 +51,8 @@ class CurrentLineMixin:
         （字を打って行が折り返しても、同じ行の中なら印は字と一緒に広がる）。"""
         self._current_line_job = None
         self._update_nav_current()         # ナビゲーションも、カーソルのある見出しを選ぶ（navigation.py）
+        if self.table_active():
+            return
         line = int(self.text.index("insert").split(".")[0])
         self._sync_marks_view()             # ［マークダウン］：カーソルの行だけ記号を出し、番号を置き直す（marks_view.py）
         if self._editor_is_empty():

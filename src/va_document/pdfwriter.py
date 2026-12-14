@@ -1,4 +1,5 @@
-"""組んだ結果を PDF に書き出し、ファイル識別子に文書ID と版を入れる（仕様.md の9.1・9.3）。
+"""組んだ結果を PDF に描く（仕様.md の9.1・9.3）。1つの PDF にまとめ、画像・文書情報・識別子を仕上げる所は、テーブルと共通の
+pdffile.py にある（Ver500）。
 
 ・書体は PDF に埋め込む。埋め込む前に、書体ファイルの埋め込みの許可（OS/2 の fsType）を確かめ、
   埋め込みが禁止されている書体（fsType の 2）は使わない（Windows の書体の再配布の条件）。
@@ -17,50 +18,15 @@
   （recover.py）で、段落・セルの境目を確実に分けるためである（名前だけの段落・セルが続くと、どこで切れるかが字の並びからは
   定まらなかった。2026-11-30 班長指示。VA Table と同じ考え方）。ヘッダー・フッター・ページ番号・行番号には付けない。
 """
-import io
-import os
-import sys
-import tempfile
-import zlib
-from pathlib import Path
-
-from fontTools.ttLib import TTCollection, TTFont as FTFont
-from PIL import Image
-from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, ByteStringObject, DecodedStreamObject, DictionaryObject, NameObject, \
-    NumberObject, StreamObject
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.pdfgen import canvas
-
-from .doctypes import (FW_DIGITS, PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED,
-                       PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_NONE, PAGE_NUMBER_TOP_RIGHT)
-from .images import Picture
+from . import pdffile
+from .doctypes import (PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED,
+                       PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_NONE, PAGE_NUMBER_TOP_RIGHT, page_number_text)
+from .fonts import default_fonts, register_font
 from .layout import DOT_RADIUS, DOT_RISE, PAGE_H, PAGE_W
 from .layout_blocks import DOUBLE_RULE_GAP, RULE_WIDTH
 
-def _font_dir():
-    """同梱の書体（assets/fonts）の場所。exe（PyInstaller）では展開先（Windows の exe には入れない）。"""
-    if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)) / "assets" / "fonts"
-    return Path(__file__).resolve().parents[2] / "assets" / "fonts"
 
-
-# 書体の組（本文の明朝、太字のゴシック）。各書体は (ファイル, ttc の中の番号)。太字はゴシックで描く（VAスタイルの
-# 太字と同じ。字の幅は明朝と同じ）
-MS_FONTS = ((r"C:\Windows\Fonts\msmincho.ttc", 0), (r"C:\Windows\Fonts\msgothic.ttc", 0))   # ＭＳ 明朝・ＭＳ ゴシック
-# Mac など、ＭＳ 明朝のない PC では、同梱の IPA明朝・IPAゴシック（IPAフォントライセンス v1.0。再配布できる）を使う。
-# IPAex ではなく IPA を使うのは、ＭＳ 明朝と同じく英数字も含めてすべての字が等幅（半角は全角の半分）で、ページ番号の
-# 中央寄せと行番号の数字の送りが同じになるため。Mac のヒラギノは、reportlab が読めない形（CFF）なので使えない
-# （2026-10-25 班長決定）。字は1字ずつ位置を決めて置くので、本文の字の位置は書体によらない
-IPA_FONTS = ((str(_font_dir() / "ipam.ttf"), 0), (str(_font_dir() / "ipag.ttf"), 0))
-
-
-def _default_fonts():
-    return MS_FONTS if os.name == "nt" and os.path.exists(MS_FONTS[0][0]) else IPA_FONTS
-
-
-DEFAULT_FONTS = _default_fonts()
+DEFAULT_FONTS = default_fonts()
 HIGHLIGHT_COLOR = (1, 1, 0)     # 蛍光ペンの黄（Word の蛍光ペンの黄と同じ）。確認表示だけで塗る
 # 仮名化した語の地の色（確認表示だけ。エディターの記号の地と同じ薄い緑。theme.REGISTERED_BG と同じ値。2026-10-24 班長指示）
 PSEUDONYM_COLOR = (0xd9 / 255, 0xf2 / 255, 0xd9 / 255)
@@ -71,32 +37,7 @@ LINE_NUMBER_SIZE = 8.04
 LINE_NUMBER_STEP = 5
 LINE_NUMBER_PITCH = 4.2
 LINE_NUMBER_LAST_X = 22.14
-ID_PREFIX = "VAMD"
-IMAGE_KEY = "VAMDImage"         # 画像の辞書に入れる、画像の番号の目印
 MISSING_COLOR = (0.6, 0.6, 0.6)  # 画像のデータがない番号の枠（確認表示だけ）
-
-
-class FontNotEmbeddable(Exception):
-    """書体ファイルが、文書への埋め込みを許していない。"""
-
-
-def check_embeddable(path, index=0):
-    """書体ファイルの埋め込みの許可（fsType）を確かめる。許されていなければ FontNotEmbeddable を出す。"""
-    font = TTCollection(path).fonts[index] if path.lower().endswith(".ttc") else FTFont(path)
-    fs_type = font["OS/2"].fsType
-    if fs_type & 0x0002:
-        raise FontNotEmbeddable(f"{os.path.basename(path)} は、文書への埋め込みが許されていない書体です（fsType={fs_type}）。")
-    return fs_type
-
-
-def register_font(path, index=0):
-    """書体を登録し、登録した名前を返す。名前は書体ファイルごとに替える（reportlab は、登録した名前に別の書体を
-    登録し直せない。試験では書体の組を替えて書き出す）。PDF に入る書体の名前は、書体そのものの名前（MS-Mincho など）。"""
-    name = f"VAMD-{Path(path).stem}-{index}"
-    if name not in pdfmetrics.getRegisteredFontNames():
-        check_embeddable(path, index)
-        pdfmetrics.registerFont(TTFont(name, path, subfontIndex=index))
-    return name
 
 
 def _has_bold(ts, lines):
@@ -159,59 +100,47 @@ def _end_unit(c):
     c._code.append("EMC")
 
 
-def page_number_text(style, page, pages):
-    """ページ番号の文字列（VA公用文 basSetup.ConfigHeaderFooter と同じ形）。"""
-    if style == PAGE_NUMBER_TOP_RIGHT:
-        # 右上：全角数字。最後のページには「」」を付ける（VA公用文の blnPageNumberEnd）
-        s = "".join(FW_DIGITS[int(d)] for d in str(page))
-        return s + ("」" if page == pages else "")
-    if style == PAGE_NUMBER_BOTTOM_CENTER_DECORATED:
-        return f"- {page} -"
-    if style == PAGE_NUMBER_BOTTOM_RIGHT:
-        return f"{page}/{pages}"
-    return str(page)
-
-
 def write_pdf(ts, lines, path, doc_id=None, version=None, page_number=PAGE_NUMBER_BOTTOM_CENTER,
               fonts=None, line_numbers=False, images=None):
     """Typesetter（ts）で組んだ行（lines）を PDF に書き出す。doc_id があれば識別子に文書ID と版を入れる。
-    images は画像の番号 → Picture。
-
-    書き出し先と同じフォルダの一時ファイルに書いてから置き換える（途中で止まっても前の版が壊れない）。
-    """
-    data = pdf_bytes(ts, lines, doc_id, version, page_number, fonts, line_numbers=line_numbers, images=images)
-    fd, tmp = tempfile.mkstemp(suffix=".pdf", dir=os.path.dirname(os.path.abspath(path)))
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    images は画像の番号 → Picture。"""
+    pdffile.write(pdf_bytes(ts, lines, doc_id, version, page_number, fonts, line_numbers=line_numbers, images=images), path)
 
 
 def pdf_bytes(ts, lines, doc_id=None, version=None, page_number=PAGE_NUMBER_BOTTOM_CENTER, fonts=None,
               highlight=False, line_numbers=False, images=None):
-    """組んだ結果の PDF を、メモリの中で作って返す（画面の確認表示も、これを使う。文章を一時ファイルに書かない）。
+    """組んだ結果（テキストのシート1つ）の PDF を、メモリの中で作って返す。引数は TextPart・pdffile.build を見ること。"""
+    return pdffile.build([TextPart(ts, lines, page_number, line_numbers)], doc_id, version, fonts, highlight, images)
 
-    highlight が真なら、蛍光ペン（==文字==）の字の後ろを黄色に塗る（確認表示だけ。保存する PDF と印刷には塗らない。
-    2026-10-24 班長指示）。画像のデータがない番号の枠も、確認表示だけに描く。line_numbers が真なら、行番号を付ける
-    （_draw_line_numbers）。fonts は書体の組（None は DEFAULT_FONTS）。images は画像の番号 → Picture。
-    """
-    mincho, gothic = fonts or DEFAULT_FONTS
-    if ts.dt.gothic:
-        mincho = gothic                         # 本文もゴシック（太字は、ゴシックを太らせて描く）
-    images = images or {}
-    pages = max((ln.page for ln in lines), default=1)
-    pages = max([pages] + [p.page for p in ts.tables] + [p.page for p in ts.images])
-    buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=(PAGE_W, PAGE_H), invariant=1)
-    # 描くときに使う書体の名前（本文、太字）。描く関数は、ここから読む
-    c.vamd_fonts = (register_font(*mincho), register_font(*gothic) if _has_bold(ts, lines) else None)
-    c.vamd_size, c.vamd_gothic = ts.font_size, ts.dt.gothic      # 字の大きさ（ポイント）と、本文がゴシックか
-    c.vamd_units = {}                   # 段落・セル → 字の印の番号（_begin_unit）
-    text_center = ts.margin_left + ts.text_w / 2
-    for pg in range(1, pages + 1):
+
+class TextPart:
+    """テキストのシートの、PDF に描く部分（pdffile.build）。line_numbers が真なら、行番号を付ける（_draw_line_numbers）。"""
+
+    def __init__(self, ts, lines, page_number=PAGE_NUMBER_BOTTOM_CENTER, line_numbers=False):
+        self.ts, self.lines, self.page_number, self.line_numbers = ts, lines, page_number, line_numbers
+        self.count = max([max((ln.page for ln in lines), default=1)] + [p.page for p in ts.tables]
+                         + [p.page for p in ts.images])
+
+    def page_size(self, k):
+        return PAGE_W, PAGE_H
+
+    def begin(self, c, fonts=None, highlight=False, images=None):
+        """描き始める。highlight が真なら、蛍光ペン（==文字==）の字の後ろを黄色に塗る（確認表示だけ。保存する PDF と印刷には
+        塗らない。2026-10-24 班長指示）。画像のデータがない番号の枠も、確認表示だけに描く。fonts は書体の組（None は
+        DEFAULT_FONTS）。images は画像の番号 → Picture。"""
+        ts = self.ts
+        self.highlight, self.images = highlight, images or {}
+        mincho, gothic = fonts or DEFAULT_FONTS
+        if ts.dt.gothic:
+            mincho = gothic                     # 本文もゴシック（太字は、ゴシックを太らせて描く）
+        # 描くときに使う書体の名前（本文、太字）。描く関数は、ここから読む
+        c.vamd_fonts = (register_font(*mincho), register_font(*gothic) if _has_bold(ts, self.lines) else None)
+        c.vamd_size, c.vamd_gothic = ts.font_size, ts.dt.gothic      # 字の大きさ（ポイント）と、本文がゴシックか
+        c.vamd_units = {}               # 段落・セル → 字の印の番号（_begin_unit）
+
+    def draw_page(self, c, k, number, total):
+        """k（0 から）のページを描く。number・total は、印字するページの番号と総数。"""
+        ts, lines, pg, highlight, page_number = self.ts, self.lines, k + 1, self.highlight, self.page_number
         _set_body_font(c)
         # 本文の行と表を、上から（文書の順に）描く。PDF の字の並びが文書の順になり、
         # 構文ファイルとの突き合わせ（recover.py）で、表の前後の本文を取り違えない。ヘッダー・フッターの行も
@@ -242,92 +171,30 @@ def pdf_bytes(ts, lines, doc_id=None, version=None, page_number=PAGE_NUMBER_BOTT
             if item.rule:
                 _draw_rule(c, ts, item)
         if highlight:
-            _draw_missing(c, ts, [p for p in ts.images if p.page == pg and p.number not in images])
-        if line_numbers:
+            _draw_missing(c, ts, [p for p in ts.images if p.page == pg and p.number not in self.images])
+        if self.line_numbers:
             _draw_line_numbers(c, ts, lines, pg)
         if page_number != PAGE_NUMBER_NONE:
-            s = page_number_text(page_number, pg, pages)
+            s = page_number_text(page_number, number, total)
             # 基準線は下中央・下右が「フッターの位置＋FOOTER_BASELINE_OFFSET」、右上が「ヘッダーの位置＋字の上端から
             # 基準線まで」（右上の位置は VA公用文の PDF と比べていない。仕様.md の6.4。要確認）。ヘッダー・フッターが
             # 余白に入りきらないときは、ずらした位置（layout.Typesetter.area_baselines）
             y = PAGE_H - ts.page_number_baseline(pg, page_number)
             if page_number in (PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_BOTTOM_CENTER_DECORATED):
-                c.drawCentredString(text_center, y, s)
+                c.drawCentredString(ts.margin_left + ts.text_w / 2, y, s)
             elif page_number in (PAGE_NUMBER_BOTTOM_RIGHT, PAGE_NUMBER_TOP_RIGHT):
                 c.drawRightString(ts.margin_left + ts.text_w, y, s)
-        c.showPage()
-    c.save()
-    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(buf.getvalue())))
-    _insert_images(writer, ts, images)
-    _clean_and_mark(writer, doc_id, version)
-    for page in writer.pages:
-        page.compress_content_streams()
-    writer.compress_identical_objects(remove_duplicates=True, remove_unreferenced=True)
-    out = io.BytesIO()
-    writer.write(out)
-    return out.getvalue()
 
-
-def _image_object(pic):
-    """Picture を画像の辞書（ストリーム）にする。JPEG はバイトのまま（DCTDecode）入れ、ほかは画素を Flate で入れる
-    （images.py で、色は RGB か灰色、透過なしにしてある）。"""
-    with Image.open(io.BytesIO(pic.data)) as im:
-        jpeg = im.format == "JPEG"
-        gray = im.mode == "L"
-        if not jpeg:
-            raw = im.convert("L" if gray else "RGB").tobytes()
-        width, height = im.size
-    s = StreamObject()
-    s._data = pic.data if jpeg else zlib.compress(raw, 9)
-    s.update({
-        NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
-        NameObject("/Width"): NumberObject(width), NameObject("/Height"): NumberObject(height),
-        NameObject("/ColorSpace"): NameObject("/DeviceGray" if gray else "/DeviceRGB"),
-        NameObject("/BitsPerComponent"): NumberObject(8),
-        NameObject("/Filter"): NameObject("/DCTDecode" if jpeg else "/FlateDecode"),
-    })
-    return s
-
-
-def _num(v):
-    return f"{v:.4f}".rstrip("0").rstrip(".")
-
-
-def _insert_images(writer, ts, images):
-    """画像を所定の位置に入れ、画像の辞書に番号の目印（/VAMDImage）を入れる。同じ番号の画像を2か所に置いたときは、
-    同じ画像を1つだけ入れて2か所から使う。中身が同じ画像を別の番号で入れたときも1つにまとめ（替える前の PyMuPDF と
-    同じ）、目印は番号の配列（[1 2]）にする。画像は、ページの字・罫線の上に重ねる。"""
-    refs, numbers, by_data, placed = {}, {}, {}, {}
-    for piece in ts.images:
-        pic = (images or {}).get(piece.number)
-        if pic is None:
-            continue
-        if piece.number not in refs:
-            ref = by_data.get(pic.data)
-            if ref is None:
-                ref = by_data[pic.data] = writer._add_object(_image_object(pic))
-            refs[piece.number] = ref
-            numbers.setdefault(ref.idnum, (ref, []))[1].append(piece.number)
-        x = ts.margin_left + piece.x
-        y = PAGE_H - piece.y - piece.h          # PDF の y は下から
-        placed.setdefault(piece.page - 1, []).append((refs[piece.number], x, y, piece.w, piece.h))
-    for pi, items in placed.items():
-        page = writer.pages[pi]
-        res = DictionaryObject(page["/Resources"].get_object())     # ほかのページと共有していても、このページだけ
-        xo = DictionaryObject(res.get("/XObject", DictionaryObject()).get_object())
-        ops = []
-        for ref, x, y, w, h in items:
-            name = f"/VAMDImg{ref.idnum}"
-            xo[NameObject(name)] = ref
-            ops.append(f"q {_num(w)} 0 0 {_num(h)} {_num(x)} {_num(y)} cm {name} Do Q")
-        res[NameObject("/XObject")] = xo
-        page[NameObject("/Resources")] = res
-        content = DecodedStreamObject()
-        content.set_data(b"q\n" + page.get_contents().get_data() + b"\nQ\n" + "\n".join(ops).encode("ascii") + b"\n")
-        page[NameObject("/Contents")] = writer._add_object(content)
-    for ref, ns in numbers.values():
-        ref.get_object()[NameObject("/" + IMAGE_KEY)] = (
-            NumberObject(ns[0]) if len(ns) == 1 else ArrayObject(NumberObject(n) for n in ns))
+    def insert_images(self, pages, store):
+        """画像を、ページの字・罫線の上に重ねて置く。"""
+        ts, placed = self.ts, {}
+        for piece in ts.images:
+            ref = store.ref(piece.number)
+            if ref is not None:
+                placed.setdefault(piece.page - 1, []).append(
+                    (ref, ts.margin_left + piece.x, PAGE_H - piece.y - piece.h, piece.w, piece.h, ""))   # y は下から
+        for k, items in placed.items():
+            store.put(pages[k], items)
 
 
 def _draw_missing(c, ts, pieces):
@@ -344,38 +211,6 @@ def _draw_missing(c, ts, pieces):
         c.line(x0, y0, x0 + p.w, y0 + p.h)
         c.line(x0, y0 + p.h, x0 + p.w, y0)
     c.restoreState()
-
-
-def read_images(path):
-    """VA Documentの PDF から、番号の目印（/VAMDImage）のある画像を取り出し、{番号: Picture} を返す。取り出した
-    データは作り直さない（JPEG を保存のたびに作り直すと、画質が落ちていくため。入れるときに付加情報を除いてある）。"""
-    out, seen = {}, set()
-    for page in PdfReader(str(path)).pages:
-        res = page.get("/Resources")
-        xo = res.get_object().get("/XObject") if res is not None else None
-        if not xo:
-            continue
-        for ref in xo.get_object().values():
-            try:
-                obj = ref.get_object()
-                key = getattr(ref, "idnum", id(obj))
-                if key in seen or obj.get("/Subtype") != "/Image" or "/" + IMAGE_KEY not in obj:
-                    continue
-                seen.add(key)
-                val = obj["/" + IMAGE_KEY]
-                ns = [int(v) for v in val] if isinstance(val, ArrayObject) else [int(val)]
-                if obj.get("/Filter") == "/DCTDecode":
-                    data = obj._data                # JPEG のバイトのまま
-                else:
-                    buf = io.BytesIO()
-                    obj.decode_as_image().save(buf, "PNG")
-                    data = buf.getvalue()
-                pic = Picture(data, int(obj["/Width"]), int(obj["/Height"]))
-            except Exception:       # 読めない画像は飛ばす（替える前と同じ）
-                continue
-            for n in ns:
-                out.setdefault(n, pic)
-    return out
 
 
 # 見出しの下の線（文書の種類の heading_rules）：太さと色、行の下の端からの高さ（ポイント）
@@ -475,27 +310,3 @@ def draw_table(c, ts, piece, highlight=False):
     # 縦の罫線：列の境目
     for x in piece.col_x:
         c.line(ts.margin_left + x, PAGE_H - top, ts.margin_left + x, PAGE_H - bottom)
-
-
-def _clean_and_mark(writer, doc_id, version):
-    """文書情報（pypdf が足す作成ソフトの名前も）と XMP を取り除き、識別子の2つとも「VAMD:<文書ID>:<版>」にする。"""
-    writer.metadata = None
-    if "/Metadata" in writer._root_object:
-        del writer._root_object["/Metadata"]
-    if doc_id is not None:
-        first = f"{ID_PREFIX}:{doc_id}:{int(version):06d}".encode("ascii")
-        writer._ID = ArrayObject([ByteStringObject(first), ByteStringObject(first)])
-
-
-def read_id(path):
-    """PDF の識別子から (文書ID, 版) を読み出す。VA Documentの識別子でなければ None を返す。"""
-    ids = PdfReader(str(path)).trailer.get("/ID")
-    if not ids:
-        return None
-    try:
-        first = ids.get_object()[0].get_object()
-        raw = first.original_bytes if hasattr(first, "original_bytes") else bytes(first)
-        prefix, doc_id, version = raw.decode("ascii").split(":")
-        return (doc_id, int(version)) if prefix == ID_PREFIX else None
-    except (ValueError, UnicodeDecodeError, IndexError, TypeError):
-        return None

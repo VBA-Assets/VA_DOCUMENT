@@ -8,30 +8,17 @@ import pytest
 
 tk = pytest.importorskip("tkinter")
 
-from tkinter import messagebox  # noqa: E402
+from tkinter import messagebox, ttk  # noqa: E402
 
-from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, preview, theme, vamd  # noqa: E402
+from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, preview, theme, tooltip, vamd  # noqa: E402
+from va_document.navigation import NAV_DEFAULT_WIDTH  # noqa: E402
 from va_document.document import (BULLET_MARK, CENTER_MARK, HEADING_BUTTON_MARK, PAGE_BREAK_MARK,  # noqa: E402
                                   LEFT_MARK, RIGHT_MARK)
-from va_document.pdfwriter import read_id  # noqa: E402
+from va_document.pdffile import read_id  # noqa: E402
 from va_document.current_line import CURRENT_LINE_TAG, CURRENT_LINE_WATCH_MS  # noqa: E402
 
 TEXT = "原告　甲野太郎\n:=: 準備書面（１）\n# 認否\n甲野太郎の主張は争う。\n"
 PSEUDO = TEXT.replace("甲野太郎", "〔人名Ａ〕")      # エディターは常に仮名（2026-10-24 班長決定）
-
-
-@pytest.fixture(scope="module")
-def main_window(tmp_path_factory):
-    # Tk はモジュールで1つだけ作る（Windows の Python では、Tk を何度も作り直すと、まれに初期化に失敗する）
-    try:
-        w = app.MainWindow(cfg=config.AppConfig(vamd_folder="未使用"))
-    except tk.TclError as e:
-        pytest.skip(f"画面を表示できない環境（{e}）")
-    w.withdraw()
-    # 誤りの記録も、班長の %APPDATA% には書かない
-    w.errors = diagnostics.ErrorLog(tmp_path_factory.mktemp("errors") / "errors.json")
-    yield w
-    w.destroy()
 
 
 @pytest.fixture
@@ -40,7 +27,7 @@ def window(main_window, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "config_path", lambda: tmp_path / "settings.json")
     w = main_window
     w.errors = diagnostics.ErrorLog(tmp_path / "errors.json")
-    w.cfg = config.AppConfig(vamd_folder=str(tmp_path / "構文ファイル"))
+    w.cfg = config.AppConfig(vamd_folder=str(tmp_path / "構文ファイル"), nav_visible=False)
     w.session = app.Session(w.cfg)
     w._load_text(TEXT)
     w.session.dictionary.register("甲野太郎", "人名")
@@ -85,7 +72,7 @@ def test_preview_scrolls_across_pages(window):
     window._render_visible()
     assert window.page_label.cget("text") == f"{n} / {n}" and n - 1 in window._page_images
     # ページ送りのボタンはない（2026-10-30 班長決定）。スクロールで前のページの上の端へ送ると、番号もそのページになる
-    assert not hasattr(window, "on_page") and not hasattr(window, "on_zoom")
+    assert not hasattr(window, "on_page")
     window.canvas.yview_moveto((window._page_tops[n - 2] - preview.PAGE_GAP) / window._total_height())
     window.update()
     window._render_visible()
@@ -333,7 +320,7 @@ def test_open_dialog_lists_all_openable_files_first(window, tmp_path, monkeypatc
     window.on_open()
     first = seen["filetypes"][0]
     assert first[0].startswith("開けるファイル")
-    assert set(first[1].split()) == {"*.vamd", "*.pdf", "*.docx", "*.txt", "*.md"}
+    assert set(first[1].split()) == {"*.vamd", "*.pdf", "*.docx", "*.xlsx", "*.xlsm", "*.csv", "*.tsv", "*.txt", "*.md"}
     assert ("すべてのファイル", "*.*") in seen["filetypes"]
     assert window.text.get("1.0", "end-1c").rstrip("\n") == "# 認否\n認める。"
 
@@ -351,11 +338,11 @@ def test_drop_file_from_explorer(window, tmp_path, monkeypatch):
     monkeypatch.setattr(messagebox, "askyesnocancel", lambda *a, **k: asked.append(a[1]) or False)
     md = tmp_path / "落とした 文書.md"           # 空白を含む名前（tkdnd は {} で囲む）
     md.write_text("# 認否\n認める。", encoding="utf-8")
-    other = tmp_path / "一覧.xlsx"
+    other = tmp_path / "一覧.zip"
     other.write_bytes(b"PK")
     for data in (f"{{{md}}} {{{md}}}", f"{{{tmp_path}}}", str(other)):
         window.open_dropped(file_ops.dropped_paths(data))
-    assert len(shown) == 3 and "1つだけ" in shown[0] and "開けません" in shown[1] and "一覧.xlsx" in shown[2]
+    assert len(shown) == 3 and "1つだけ" in shown[0] and "開けません" in shown[1] and "一覧.zip" in shown[2]
     assert not asked and window.raw_text() == PSEUDO            # どれも、エディターは変わらない
     window.open_dropped(file_ops.dropped_paths(f"{{{md}}}"))
     assert asked                                                # 保存していない変更があるので、先に尋ねた
@@ -458,26 +445,26 @@ def test_save_asks_when_vamd_changed_outside(window, tmp_path, monkeypatch):
 
     def fake_changed(choice):
         class D:
-            def __init__(self, parent, at_save):
+            def __init__(self, parent, at_save, names):
                 asked.append(at_save)
                 self.result = choice
         return D
 
     # やめる：保存しない
     _change_outside(window, "争う。", "否認する。")
-    monkeypatch.setattr(file_ops, "ChangedOutsideDialog", fake_changed(None))
+    monkeypatch.setattr(ai_ops, "ChangedOutsideDialog", fake_changed(None))
     assert not window.on_save()
     assert asked == [True] and "否認する。" in window.session.vamd_path.read_text(encoding="utf-8")
 
     # 取り込む：外の中身をエディターに取り込んでから保存する
-    monkeypatch.setattr(file_ops, "ChangedOutsideDialog", fake_changed("import"))
+    monkeypatch.setattr(ai_ops, "ChangedOutsideDialog", fake_changed("import"))
     assert window.on_save()
     assert "〔人名Ａ〕の主張は否認する。" in window.raw_text()
     assert window.session.version == 2 and not window.session.vamd_changed_outside()   # やめたときは保存していない
 
     # 上書きする：エディターの文章で保存する
     _change_outside(window, "否認する。", "認める。")
-    monkeypatch.setattr(file_ops, "ChangedOutsideDialog", fake_changed("overwrite"))
+    monkeypatch.setattr(ai_ops, "ChangedOutsideDialog", fake_changed("overwrite"))
     assert window.on_save()
     assert "否認する。" in window.session.vamd_path.read_text(encoding="utf-8")
     assert not window.session.vamd_changed_outside()
@@ -491,7 +478,7 @@ def test_check_outside_while_tk_internal_part_holds_input(window, tmp_path, monk
     _change_outside(window, "争う。", "否認する。")
     asked = []
     monkeypatch.setattr(ai_ops, "ChangedOutsideDialog",
-                        lambda parent, at_save: asked.append(at_save) or type("D", (), {"result": None})())
+                        lambda parent, at_save, names: asked.append(at_save) or type("D", (), {"result": None})())
     window.deiconify()
     window.tk.eval("toplevel .vamd_test_grab; wm geometry .vamd_test_grab 50x50")    # Python の側にない部品
     window.update()
@@ -499,7 +486,7 @@ def test_check_outside_while_tk_internal_part_holds_input(window, tmp_path, monk
     if window._focus_job is not None:
         window.after_cancel(window._focus_job)
         window._focus_job = None
-    window._declined_stamp = None
+    window._declined_stamps.clear()
     asked.clear()
     try:
         window.tk.eval("grab set .vamd_test_grab")
@@ -610,8 +597,8 @@ def test_ribbon_groups_and_reflow(window):
     """ボタンは Word のリボンと同じく組に分け、組の名前を下端にそろえて書く。大きいボタンは［選択範囲を仮名化］だけ。
     狭いときは、入らない組を次の段に送る（2026-10-24 班長指示）。"""
     rb = window.ribbon
-    titles = [str(g.grid_slaves(row=1, column=0)[0].cget("text")) for g in rb.groups]
-    assert titles == [g.title for g in rb.groups]
+    titles = [str(g.grid_slaves(row=1, column=0)[0].cget("text")) for g in rb.shown_groups()]
+    assert titles == [g.title for g in rb.shown_groups()]
     assert titles == ["ファイル", "レイアウト", "書式", "挿入", "編集", "表示"]
     # 「AI 連携」は、ほかの組の流れから外し、白い地を枠で囲んで右上に置く（ほかの組が折り返しても動かない。
     # 2026-10-30 班長決定）。囲みが区切りになるので、区切りの線は引かない
@@ -627,13 +614,13 @@ def test_ribbon_groups_and_reflow(window):
     assert str(window.register_button.cget("style")) == "RibbonBoxLarge.TButton"
     # 囲みとほかの組の高さをそろえる（組の名前の下端をそろえる）
     window._align_ribbon_heights()
-    assert rb._min_height == ai._min_height + 4 >= max(g.winfo_reqheight() for g in rb.groups)
+    assert rb._min_height == ai._min_height + 4 >= max(g.winfo_reqheight() for g in rb.shown_groups())
     # 文書の種類・ページ番号の選択欄は「レイアウト」の組にあり、左端がそろう（2026-10-25 に「書式」から分け、
     # 2026-10-27 に組の名前を「スタイル」から改めた）
     window.update_idletasks()
     assert window.doc_type_box.winfo_x() == window.page_number_box.winfo_x()
     w = window.doc_type_box
-    while w is not None and w not in rb.groups:
+    while w is not None and w not in rb.shown_groups():
         w = w.master
     assert w is _group(window, "レイアウト")
     # 「レイアウト」は選択欄とチェックだけ、文字列に記号を付けるボタンは「書式」（2026-10-25 班長指示）。［見出し］
@@ -654,7 +641,7 @@ def test_ribbon_groups_and_reflow(window):
                      "表題": (4, 0), "ヘッダー": (4, 1), "フッター": (4, 2)}
     rb.reflow(10 ** 6)
     window.update_idletasks()
-    full = sum(g.widths[False] for g in rb.groups)        # ボタンを小さくしたときの幅
+    full = sum(g.widths[False] for g in rb.shown_groups())        # ボタンを小さくしたときの幅
     rb.reflow(full + 10)
     assert len(rb._layout) == 1 and not rb.expanded
     assert str(window.register_button.cget("compound")) == "top"
@@ -665,7 +652,7 @@ def test_ribbon_groups_and_reflow(window):
     assert len(rb._layout) >= 2
     # どの段も、組を左から詰めて置く（上の段の組の幅に引きずられて間が空かない。2026-10-25 班長指摘）
     window.update_idletasks()
-    by_id = {id(g): g for g in rb.groups}
+    by_id = {id(g): g for g in rb.shown_groups()}
     for row in rb._layout:
         groups = [by_id[i] for i in row]
         assert groups[0].winfo_x() == 0
@@ -690,8 +677,8 @@ def test_ribbon_grows_open_save_heading_when_room(window):
     found = {str(b.cget("text")): b for b in _all_buttons(rb)}
     grown = [found[t] for t in ("開く", "保存", "見出し", "表", "画像")]     # ［表］［画像］は 2026-11-03 班長指示
     rb.reflow(10 ** 6)
-    large = sum(g.widths[True] for g in rb.groups)
-    small = sum(g.widths[False] for g in rb.groups)
+    large = sum(g.widths[True] for g in rb.shown_groups())
+    small = sum(g.widths[False] for g in rb.shown_groups())
     assert large > small
     window.update_idletasks()
     assert rb.expanded and len(rb._layout) == 1
@@ -1013,9 +1000,9 @@ def test_print_to_pdf_printer(window, tmp_path, monkeypatch, quiet_faulthandler)
     real_print = printing.print_pdf
     names = []
 
-    def to_file(data, dc, name, pages=None, output=None, progress=None):
+    def to_file(data, printer, name, mode=None, copies=1, pages=None, output=None, progress=None):
         names.append(name)
-        return real_print(data, dc, name, pages, output=str(out), progress=progress)
+        return real_print(data, printer, name, mode, copies, pages, output=str(out), progress=progress)
     monkeypatch.setattr(printing, "print_pdf", to_file)
     # 保存していない変更があれば、先に保存する（2026-10-26 班長指示）。保存先を選ばなければ印刷しない
     from tkinter import filedialog
@@ -1236,7 +1223,7 @@ def test_no_first_line_indent_button(window):
 def test_buttons_have_icons(window):
     """ボタンにアイコン（Fluent UI System Icons）を付ける。"""
     from tkinter import ttk
-    from va_document import icons
+    from va_document import drawn_icons, icons
     assert window.icons is not None
 
     def buttons(w):
@@ -1244,7 +1231,8 @@ def test_buttons_have_icons(window):
         return _widgets(w, ttk.Button, skip_toplevel=True)
     found = {str(b.cget("text")).replace("\n", ""): b for b in buttons(window)}
     for text in ("開く", "保存", "印刷", "閉じる", "選択範囲を仮名化", "コピー", "貼り付け", "表題", "中央", "右", "インデント", "太字", "均等割付",
-                 "見出し", "箇条書き", "段落番号", "改ページ", "セクション区切り", "ヘッダー", "検索", "置換", "蛍光ペン", "パスをコピー"):
+                 "見出し", "箇条書き", "段落番号", "改ページ", "ヘッダー", "検索", "置換", "蛍光ペン", "パスをコピー",
+                 "フォルダーを開く"):
         assert found[text].cget("image"), text
         # リボンの大きいボタン（［選択範囲を仮名化］と、幅があるときの［開く］［保存］［見出し］）はアイコンの下に字、
         # ほかはアイコンの右に字
@@ -1253,12 +1241,12 @@ def test_buttons_have_icons(window):
     # アイコンだけのボタンはない（ページ送り・表示倍率のボタンは、2026-10-30 になくした）
     assert not [b for b in buttons(window) if not str(b.cget("text")) and b.cget("image")]
     # 使うアイコンのファイルと、ライセンスの文書がそろっている
-    for name in icons.BUTTON_ICONS.values():
+    for name in set(icons.BUTTON_ICONS.values()) - set(drawn_icons.NAMES):     # 罫線などは、その場で描く
         assert (icons.ICON_DIR / f"{name}.svg").exists(), name
     assert "MIT License" in (icons.ICON_DIR / "LICENSE").read_text(encoding="utf-8")
     assert icons.icon_png("save", 24)[:4] == b"\x89PNG"
     # Office の色付きアイコンのように2色（塗りつぶし版を薄い青で下に敷く。2026-10-24 班長指示）
-    for name in icons.BUTTON_ICONS.values():
+    for name in set(icons.BUTTON_ICONS.values()) - set(drawn_icons.NAMES):     # 罫線などは、その場で描く
         assert (icons.ICON_DIR / f"{name}_filled.svg").exists(), name
     pix = icons.icon_image("save", 32)
     tint = tuple(int(theme.ICON_TINT[k:k + 2], 16) for k in (1, 3, 5))
@@ -1280,7 +1268,8 @@ def test_buttons_have_tooltips(window):
     def labels(w):
         for c in _widgets(w, (tk.ttk.Button, tk.ttk.Radiobutton, tk.Checkbutton), skip_toplevel=True):
             yield str(c.cget("text")).replace("\n", ""), c
-    missing = [text for text, c in labels(window) if text and text not in tooltip.TIPS]
+    from va_document.table.tooltip import TIPS as TABLE_TIPS
+    missing = [text for text, c in labels(window) if text and text not in tooltip.TIPS and text not in TABLE_TIPS]
     assert not missing, missing
     assert tooltip.TIPS["ヘッダー"] in tips
     # 「文書の種類」「ページ番号」は、名前のラベルと選択欄の両方に説明を付ける（2026-11-03 班長指摘）
@@ -1319,17 +1308,23 @@ def test_window_position_is_restored(tmp_path):
               "w = app.MainWindow(cfg=cfg)\n")
     first = common + ("w.geometry('1100x720+60+70'); w.update()\n"
                       "w.panes.sash_place(0, 500, 0); w.update()\n"
+                      "w._work_rows.sash_place(0, 0, w._work_rows.winfo_height() - 206); w.update()\n"
+                      "w._work_rows.event_generate('<ButtonRelease-1>'); w.update()\n"
                       "w.doc_type_box.set('内容証明'); w.page_number_box.set('右上'); w.on_settings_changed()\n"
                       "w.on_close()\n")
     second = common + ("w.after(2000, w.quit); w.mainloop()\n"
                        "print(w.geometry()); print(w.panes.sash_coord(0)[0]);"
-                       "print(w.session.settings.doc_type, w.session.settings.page_number); w.destroy()\n")
+                       "print(w.session.settings.doc_type, w.session.settings.page_number);"
+                       "print(w._dictionary_frame.winfo_height()); w.destroy()\n")
+    first = first.replace("w = app", "cfg.nav_visible = False\nw = app")      # はじめは、ナビゲーションを隠した形で確かめる
     subprocess.run([sys.executable, "-c", first], check=True, timeout=60)
     saved = json.loads(settings.read_text(encoding="utf-8"))
     assert saved["window_geometry"] == "1100x720+60+70" and saved["window_zoomed"] is False
     assert abs(saved["preview_width"] - 500) <= 2
     out = subprocess.run([sys.executable, "-c", second], check=True, timeout=60, capture_output=True, text=True).stdout
-    geometry, sash, doc_type, page_number = out.split()
+    geometry, sash, doc_type, page_number, list_height = out.split()
+    # 仮名リストの高さも戻す（2026-12-15 班長指示）
+    assert abs(saved["list_height"] - 200) <= 2 and int(list_height) == saved["list_height"]
     assert geometry == "1100x720+60+70" and abs(int(sash) - 500) <= 2
     # 文書の種類・ページ番号も、前回の設定で始まる
     assert (doc_type, page_number) == ("Naiyou", "TopRight")
@@ -1376,6 +1371,44 @@ def test_off_screen_geometry_is_ignored():
     assert not app._on_screen("10x10+60+70")
 
 
+def test_busy_cursor_while_opening_and_saving(window, tmp_path, monkeypatch):
+    """開く・保存・組み直しの間だけ、処理中のカーソルを出す。確認の画面と、文章を打っている間の組み直しでは出さない（2026-12-15 班長指示）。"""
+    from va_document import busy
+    shown, inside = [], []
+    monkeypatch.setattr(busy, "_show", lambda win: shown.append("show"))
+    monkeypatch.setattr(busy, "_restore", lambda win: shown.append("restore"))
+
+    def watch(owner, name):
+        real = getattr(owner, name)
+
+        def call(*a, **k):
+            inside.append((name, window.busy_depth))
+            return real(*a, **k)
+        monkeypatch.setattr(owner, name, call)
+    window._load_text("# 第一\n本文")
+    for owner, name in ((window.session, "save"), (window.session, "open_pdf"), (window, "_render_preview")):
+        watch(owner, name)
+    monkeypatch.setattr(window, "_ask_pdf_path", lambda: inside.append(("尋ねる", window.busy_depth)) or tmp_path / "a.pdf")
+    assert window.on_save()
+    window.open_path(tmp_path / "a.pdf")
+    assert dict(inside)["尋ねる"] == 0 and all(dict(inside)[n] for n in ("save", "open_pdf", "_render_preview"))
+    assert window.busy_depth == 0 and shown[-1] == "restore"
+    # 打っている間の組み直し
+    shown.clear()
+    inside.clear()
+    window.refresh(delay=True)
+    for _ in range(300):
+        if inside:
+            break
+        window.update()
+        time.sleep(0.01)
+    assert inside == [("_render_preview", 0)] and not shown
+    # 途中で誤りが出ても戻す
+    with pytest.raises(ValueError), busy.busy(window):
+        raise ValueError
+    assert shown == ["show", "restore"] and window.busy_depth == 0
+
+
 def test_toc_button_and_preview_link(window):
     """［目次］：カーソルの行の前に [TOC:3] を入れ（段数は手で直す。2026-10-24 班長指示）、青い字で示す。
     目次の行をクリックしても連動が崩れない。"""
@@ -1386,6 +1419,12 @@ def test_toc_button_and_preview_link(window):
     window.refresh()
     ranges = window.text.tag_ranges("mark")
     assert "[TOC:3]" in [window.text.get(a, b) for a, b in zip(ranges[0::2], ranges[1::2])]
+    window.text.mark_set("insert", "1.0")
+    window.on_indent()                         # ［インデント］は、目次の行にも付く（2026-12-15 班長指示）。もう一度で外す
+    assert _lines(window, 1, 2) == ["->1 [TOC:3]", "# 第一"]
+    window.on_indent()
+    assert _lines(window, 1, 1) == ["[TOC:3]"]
+    window.refresh()
     m = window.session.layout_map
     page, x, top, h = m.locate(0, 0)          # [TOC] の行 → 目次の1行目
     assert page == 0
@@ -2164,12 +2203,15 @@ def _widgets(root, cls, skip_toplevel=False):
 
 
 def _all_buttons(w):
-    return _widgets(w, tk.ttk.Button)
+    """w の中のボタン（リボンの、出していない組〔テーブルのシートの「書式」など〕は除く）。"""
+    from va_document.ribbon import RibbonGroup
+    hidden = [str(g) + "." for g in _widgets(w.winfo_toplevel(), RibbonGroup) if g.kind is not None and not g.winfo_manager()]
+    return (b for b in _widgets(w, tk.ttk.Button) if not str(b).startswith(tuple(hidden)))
 
 
 def _group(window, title):
     """リボンの組を、名前で引く。"""
-    return next(g for g in window.ribbon.groups if g.title == title)
+    return next(g for g in window.ribbon.shown_groups() if g.title == title)
 
 
 def test_header_overflow_is_shown_in_status(window):
@@ -2272,8 +2314,8 @@ def test_naiyou_check_before_save(window, tmp_path, monkeypatch):
     monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a[1]))
 
     class Stop:
-        def __init__(self, parent, problem):
-            asked.append(problem)
+        def __init__(self, parent, message):
+            asked.append(message)
             self.ok = False
     monkeypatch.setattr(file_ops, "NaiyouDialog", Stop)
     window.doc_type_box.set("内容証明")
@@ -2284,7 +2326,7 @@ def test_naiyou_check_before_save(window, tmp_path, monkeypatch):
     window.session.pdf_path = tmp_path / "通知書.pdf"
     assert not window.on_save()
     assert window.page_number_box.get() == "なし" and "なし" in shown[0]
-    assert asked and asked[0].kind == "chars"
+    assert asked and "1行 20 字まで" in asked[0] and "カーソルを、その行に" in asked[0]
     assert window.text.index("insert").startswith("2.")              # カーソルは超えた行に
     assert not (tmp_path / "通知書.pdf").exists()
     window._load_text("本文。\n")
@@ -2297,7 +2339,7 @@ def test_naiyou_check_before_save(window, tmp_path, monkeypatch):
 
 def test_options_change_folder_and_editor(window, tmp_path, monkeypatch):
     """［オプション］で構文ファイルの保存場所と、エディターの書体・字の大きさ・行の間隔を変える。今の文書は、
-    これまでの場所の構文ファイルを使い続ける（2026-10-24 班長指示）。"""
+    次に保存するときから、新しい場所に保存する（2026-12-15 班長指示。それまでは、これまでの場所を使い続けた）。"""
     window.session.pdf_path = tmp_path / "準備書面.pdf"
     assert window.on_save()
     old = window.session.vamd_path
@@ -2306,17 +2348,18 @@ def test_options_change_folder_and_editor(window, tmp_path, monkeypatch):
     family = (app.theme.editor_font_choices(window) or [""])[0]
 
     class Answer:
-        def __init__(self, parent, cfg, choices, size_range, spacing_range, prompt, default_prompt, nav_range):
-            assert size_range == (8, 20) and spacing_range == (6, 15) and prompt == default_prompt
+        def __init__(self, parent, cfg, choices, size_range, spacing_range, prompts, nav_range, settings):
+            assert size_range == (8, 20) and spacing_range == (6, 15) and prompts["prompt"] == (vamd.PROMPT, vamd.PROMPT)
             assert nav_range == (0, 15)
-            self.result = {"vamd_folder": str(shared), "font_family": family, "font_size": 14, "line_spacing": 9,
-                           "nav_font_family": family, "nav_font_size": 12, "nav_line_spacing": 5, "prompt": None}
+            self.result = {"document": {}, "vamd_folder": str(shared), "font_family": family, "font_size": 14, "line_spacing": 9,
+                           "nav_font_family": family, "nav_font_size": 12, "nav_line_spacing": 5, "prompt": None, "table_prompt": None}
     monkeypatch.setattr(app, "OptionsDialog", Answer)
     window.on_options()
     assert window.cfg.vamd_folder == str(shared) and window.cfg.editor_font_size == 14
-    assert str(window.doc_id_label.cget("text")) == f"エディター：{window.session.doc_id}.vamd"   # 保存した文書
+    assert str(window.doc_id_label.cget("text")) == f"テキスト：{window.session.doc_id}.vamd"   # 保存した文書
     assert str(window.pdf_name_label.cget("text")) == "プレビュー：準備書面.pdf"
-    assert window.session.vamd_path == old                      # 今の文書は、これまでの構文ファイル
+    assert window.session.vamd_path == old                      # 保存するまでは、これまでの構文ファイル
+    assert window.on_save() and window.session.vamd_path == shared / old.name and old.exists()
     from tkinter import font as tkfont
     assert tkfont.Font(window, font=window.text.cget("font")).actual("size") == 14
     assert int(str(window.text.cget("spacing2"))) == round(9 * window.winfo_fpixels("1p"))     # ポイントを画素に
@@ -2394,11 +2437,11 @@ def test_close_document_starts_new_one(window, monkeypatch):
     assert not yesno
     assert window.session.doc_id != old_id and window.raw_text() == "" and window.winfo_exists()
     # 閉じた後（エディターが空）は「開かれていません」、書いたが保存していなければ「保存していません」
-    assert str(window.doc_id_label.cget("text")) == "エディター：（開かれていません）"
+    assert str(window.doc_id_label.cget("text")) == "テキスト：（開かれていません）"
     assert str(window.pdf_name_label.cget("text")) == "プレビュー：（開かれていません）"
     window.text.insert("1.0", "本文。")
     window.on_text_modified()
-    assert str(window.doc_id_label.cget("text")) == "エディター：（保存していません）"
+    assert str(window.doc_id_label.cget("text")) == "テキスト：（保存していません）"
     assert str(window.pdf_name_label.cget("text")) == "プレビュー：（保存していません）"
     assert not window.tree.get_children()
 
@@ -2424,14 +2467,17 @@ def test_options_dialog_has_navigation_fonts(window, monkeypatch):
     """オプションの画面に「ナビゲーション」の枠を置き、エディターと同じく書体・字の大きさ・行の間隔を変えられる
     （2026-11-24 班長指示）。範囲の外は知らせて受け付けない。"""
     from va_document import dialogs
+    from va_document.table import syntax
     monkeypatch.setattr(dialogs._Dialog, "run", lambda self: None)
     errors = []
     monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: errors.append(a[1]))
     cfg = app.config.AppConfig(vamd_folder=str(Path.cwd()))
-    dlg = dialogs.OptionsDialog(window, cfg, ["ＭＳ ゴシック"], (8, 20), (6, 15), vamd.PROMPT, vamd.PROMPT, (0, 15))
+    dlg = dialogs.OptionsDialog(window, cfg, ["ＭＳ ゴシック"], (8, 20), (6, 15),
+                                {"prompt": (vamd.PROMPT, vamd.PROMPT), "table_prompt": (syntax.PROMPT, syntax.PROMPT)}, (0, 15),
+                                vamd.Settings())
     try:
         frames = [str(f.cget("text")) for f in _widgets(dlg, tk.ttk.Labelframe)]
-        assert frames.index("エディター") + 1 == frames.index("ナビゲーション・仮名リスト")
+        assert frames.index("テキスト") + 1 == frames.index("ナビゲーション・仮名リスト")
         assert (dlg.nav_family.get(), dlg.nav_size.get(), dlg.nav_spacing.get()) == ("（既定）", "11", "3")
         dlg.nav_spacing.set("16")
         dlg.accept()
@@ -2469,11 +2515,11 @@ def test_ai_prompt_in_options(window, tmp_path, monkeypatch):
 
     def answer(prompt_text):
         class Answer:
-            def __init__(self, parent, cfg, choices, size_range, spacing_range, prompt, default_prompt, nav_range):
-                self.result = {"vamd_folder": cfg.vamd_folder, "font_family": cfg.editor_font_family,
+            def __init__(self, parent, cfg, choices, size_range, spacing_range, prompts, nav_range, settings):
+                self.result = {"document": {}, "vamd_folder": cfg.vamd_folder, "font_family": cfg.editor_font_family,
                                "font_size": cfg.editor_font_size, "line_spacing": cfg.editor_line_spacing_pt,
                                "nav_font_family": cfg.nav_font_family, "nav_font_size": cfg.nav_font_size,
-                               "nav_line_spacing": cfg.nav_line_spacing_pt, "prompt": prompt_text}
+                               "nav_line_spacing": cfg.nav_line_spacing_pt, "prompt": prompt_text, "table_prompt": None}
         return Answer
     monkeypatch.setattr(app, "OptionsDialog", answer(custom))
     window.on_options()
@@ -2588,7 +2634,7 @@ def test_pdf_name_is_shortened(window, tmp_path):
     assert shown.endswith("…") and f"プレビュー：{name}".startswith(shown[:-1])
     assert window._pdf_name_tip.text == f"プレビュー：{name}"
     row = window._pdf_name_row
-    assert window.print_button.winfo_x() + window.print_button.winfo_width() <= window.page_label.winfo_x()
+    assert window.pdf_name_label.winfo_x() + window.pdf_name_label.winfo_width() <= window.page_label.winfo_x()
     assert window.page_label.winfo_x() + window.page_label.winfo_width() <= row.winfo_width()
     window.session.pdf_path = tmp_path / "準備書面.pdf"
     window._update_title()
@@ -2663,6 +2709,26 @@ def test_copy_vamd_path(window, tmp_path):
     assert "パスをコピーしました" in str(window.status.cget("text"))
 
 
+def test_open_folder(window, tmp_path, monkeypatch):
+    """プレビューの上の［フォルダーを開く］（2026-12-14 班長決定）：PDF を選んだ状態で、保存先を開く。保存するまでは押せない。"""
+    import os
+    import subprocess
+    ran, warned = [], []
+    monkeypatch.setattr(subprocess, "Popen", ran.append)
+    monkeypatch.setattr(messagebox, "showwarning", lambda title, text, **k: warned.append(text))
+    button = window.folder_button
+    assert button.master is window.page_label.master and str(button.cget("state")) == "disabled"
+    pdf = window.session.pdf_path = tmp_path / "準備書面, 1 (写し).pdf"
+    assert window.on_save() and str(button.cget("state")) == "normal"
+    button.invoke()
+    assert ran == [f'explorer /select,"{pdf}"' if os.name == "nt" else ["open", "-R", str(pdf)]]
+    pdf.rename(tmp_path / "別の名前.pdf")             # 移した・名前を変えたときは、知らせるだけ
+    button.invoke()
+    assert len(ran) == 1 and str(pdf) in warned[0]
+    window.on_close_document()
+    assert str(button.cget("state")) == "disabled"
+
+
 def test_marks_switch_above_editor(window):
     """エディターの表示の切り替え［構文］［書式付き］は、エディターの上の段（［パスをコピー］と同じ段）の右端に置く
     （メモ帳にならう。2026-12-06 班長指示）。押すと記号を出す・隠し、この PC の設定に覚える。説明書きも付く。"""
@@ -2679,7 +2745,7 @@ def test_marks_switch_above_editor(window):
     tips = {t.widget: t.text for t in window._tooltips}
     assert "記号" in tips[syntax] and "書式付きファイル" in tips[formatted]
     # 名前が入りきらないときは、後ろを「…」で省き、［パスをコピー］と切り替えを押し出さない
-    window._vamd_name_text = "エディター：" + "長い名前" * 60
+    window._vamd_name_text = "テキスト：" + "長い名前" * 60
     window._fit_vamd_name()
     window.update()
     assert str(window.doc_id_label.cget("text")).endswith("…") and window._vamd_name_tip.text == window._vamd_name_text
@@ -3490,7 +3556,7 @@ def test_load_entries_asks_for_missing_pdf(window, tmp_path, monkeypatch):
 
 def test_help_menu(window, monkeypatch):
     """メニューバーは「ファイル」と「ヘルプ」。「ファイル」に［開く…］［保存］［閉じる］と、一番下に［オプション…］
-    （［オプション］はリボンには置かない。［印刷］は置かない。2026-11-14 班長指示）、「ヘルプ」に［診断情報をコピー］と
+    （［オプション］はリボンには置かない。2026-11-14 班長指示。［印刷…］は 2026-12-14 班長決定で足した）、「ヘルプ」に［診断情報をコピー］と
     ［VA Document について］がある。"""
     def commands(menu):
         return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
@@ -3498,8 +3564,8 @@ def test_help_menu(window, monkeypatch):
             if window.menu_bar.type(i) == "cascade"] == ["ファイル", "ヘルプ"]
     f = window.file_menu
     assert [f.type(i) if f.type(i) == "separator" else f.entrycget(i, "label") for i in range(f.index("end") + 1)] == \
-        ["開く…", "保存", "閉じる", "separator", "オプション…"]
-    assert [f.entrycget(i, "accelerator") for i in range(3)] == ["Ctrl+O", "Ctrl+S", "Ctrl+W"]
+        ["開く…", "保存", "閉じる", "印刷…", "separator", "オプション…"]
+    assert [f.entrycget(i, "accelerator") for i in range(4)] == ["Ctrl+O", "Ctrl+S", "Ctrl+W", "Ctrl+P"]
     # どの項目も、リボンのボタンと同じ操作を呼ぶ
     called = []
     for name in ("on_open", "on_save", "on_print", "on_options", "on_close_document"):
@@ -3507,7 +3573,7 @@ def test_help_menu(window, monkeypatch):
     for i in range(f.index("end") + 1):
         if f.type(i) == "command":
             f.invoke(i)
-    assert called == ["on_open", "on_save", "on_close_document", "on_options"]
+    assert called == ["on_open", "on_save", "on_close_document", "on_print", "on_options"]
     assert commands(window.help_menu) == ["診断情報をコピー", "VA Document について"]
     assert window.menu_bar.entrycget(window.menu_bar.index("end"), "label") == "ヘルプ"
     # メニューバーは、ウィンドウを表示してから付ける（_build_menu。前の大きさ・位置に戻すのは test_window_position_is_restored）
@@ -3534,7 +3600,7 @@ def test_diagnostic_text_has_no_contents(window, tmp_path, monkeypatch):
     assert "構文ファイルの保存場所：変えた場所・設定あり（フォルダがある）" in text
     assert "PDF を保存したフォルダ（覚えている数）：2" in text
     assert "仮名化した語：1 語（人名 1）" in text and "保存：まだ" in text
-    assert f"エディター：{len(PSEUDO)} 字" in text
+    assert f"テキスト（今のシート）：{len(PSEUDO)} 字" in text
     for word in ("甲野", "乙山", "〔人名", "〔法人", "訴状", "準備書面", "認否", "アクセスが拒否", str(tmp_path), "AppData"):
         assert word not in text, word
     shown = []
@@ -3590,8 +3656,9 @@ def nav_window(window):
 
 
 def _nav_labels(window, parent=""):
+    """見出しと、その下のレベルの見出し（シートの名前は除く）。"""
     tree = window.nav_tree
-    return [(tree.item(i, "text"), _nav_labels(window, i)) for i in tree.get_children(parent)]
+    return [(tree.item(i, "text"), _nav_labels(window, i)) for i in tree.get_children(parent) if "h" in i]
 
 
 def _nav_image(window, item):
@@ -3602,10 +3669,14 @@ def _nav_image(window, item):
 
 
 def _nav_click(window, item, release=True):
-    x, y, _, h = window.nav_tree.bbox(item)
-    window.nav_tree.event_generate("<ButtonPress-1>", x=x + 40, y=y + h // 2)
+    """項目の字の上を押す（字下げ・三角の幅によらないよう、字のある所を探す）。"""
+    tree = window.nav_tree
+    x, y, w, h = tree.bbox(item)
+    y += h // 2
+    x = next(k for k in range(x, x + w) if "text" in str(tree.identify_element(k, y))) + 4
+    tree.event_generate("<ButtonPress-1>", x=x, y=y)
     if release:
-        window.nav_tree.event_generate("<ButtonRelease-1>", x=x + 40, y=y + h // 2)
+        tree.event_generate("<ButtonRelease-1>", x=x, y=y)
     window.update()
 
 
@@ -3633,17 +3704,19 @@ def test_navigation_toggle_and_tree(window):
         assert abs(window._work_pane.winfo_width() - editor) <= 2
         assert window.cfg.nav_visible and config.load().nav_visible
         assert _nav_labels(window) == [("１　当事者", [("(1) 原告", []), ("(2) 被告", [])]), ("２　請求", [])]
-        assert window.nav_tree.winfo_rooty() == window.canvas.winfo_rooty()        # 一覧とプレビューの上端をそろえる
+        # 一覧の上の端は、プレビューのページの上の端にそろえる
+        assert window.add_sheet_button.winfo_ismapped()
+        assert window.add_sheet_button.winfo_rooty() == window.nav_collapse_button.winfo_rooty()
+        assert window.nav_tree.winfo_rooty() == window.canvas.winfo_rooty()
         scroll = [c for c in _widgets(window._nav_pane, tk.ttk.Scrollbar) if str(c.cget("orient")) == "vertical"]
         assert scroll and str(window.nav_tree.cget("yscrollcommand"))
-        # 見出しを書き足すと、一覧も変わる。見出しがなければ、その旨を出す
+        # 見出しを書き足すと、一覧も変わる。見出しがなければ、シートの名前だけになる
         window.text.insert("3.0", "## 前置き\n")
         window.refresh()
         assert [label for label, _ in _nav_labels(window)] == ["１　前置き", "２　当事者", "３　請求"]
-        assert not window._nav_empty.winfo_ismapped()
         window._load_text("本文だけ")
         window.update()
-        assert _nav_labels(window) == [] and window._nav_empty.winfo_ismapped()
+        assert not _nav_labels(window) and [window.nav_tree.item(i, "text") for i in window._nav_items()] == ["シート1"]
         # 起動し直したときも、覚えた幅で出す
         assert "ナビゲーション はい" in window.diagnostic_text()
     finally:
@@ -3684,6 +3757,47 @@ def test_web_document_buttons_and_navigation(window):
         window.on_settings_changed()
 
 
+def test_name_list_height(window):
+    """編集の欄と仮名リストの間の境目をドラッグして、仮名リストの高さを変えられる（2026-12-15 班長指示）。"""
+    window.deiconify()
+    window.geometry("1200x900")
+    window.update()
+    rows, names, editor = window._work_rows, window._dictionary_frame, window._editor_frame
+    natural, kept = names.winfo_height(), window.cfg.list_height
+
+    def drag(height):
+        rows.sash_place(0, 0, rows.winfo_height() - height - 6)
+        rows.event_generate("<ButtonRelease-1>")
+        window.update()
+
+    try:
+        assert kept == 0 and natural == names.winfo_reqheight()         # 既定は4行分
+        drag(300)
+        assert names.winfo_height() == 300 == window.cfg.list_height
+        assert window.tree.winfo_height() > 300 - natural + 40          # 広げた分は、一覧に使う
+        # ウィンドウの高さを変えても、仮名リストの高さは変えず、編集の欄で加減する
+        before = window.winfo_height() - editor.winfo_height()
+        window.geometry("1200x950")
+        window.update()
+        assert names.winfo_height() == 300 and window.winfo_height() - editor.winfo_height() == before
+        # 低いウィンドウでは、編集の欄が残る所まで抑え、高くすれば戻す
+        window.geometry("1200x600")
+        window.update()
+        assert editor.winfo_height() >= 150 and names.winfo_height() < 300 == window.cfg.list_height
+        assert names.winfo_height() + names.winfo_y() <= rows.winfo_height()
+        window.geometry("1200x900")
+        window.update()
+        assert names.winfo_height() == 300
+        # 一番小さくしても、語が1行は見える
+        drag(10)
+        row = int(ttk.Style(window).lookup(theme.LIST_STYLE, "rowheight"))
+        assert names.winfo_height() == natural - 3 * row
+    finally:
+        window.cfg.list_height = kept
+        window._fit_list_pane()
+        window.update()
+
+
 def test_ai_area_toggle(window, monkeypatch):
     """リボンの「表示」の［AI 連携］のチェックを外すと、「仮名化する語」の一覧・「AI 連携」の組・右クリックの
     ［選択範囲を仮名化…］を隠す（2026-11-24 班長決定）。仮名化する語がある文書では、自動で出し、チェックを外せない。
@@ -3715,8 +3829,8 @@ def test_ai_area_toggle(window, monkeypatch):
         assert window.ai_var.get() and str(window.ai_check.cget("state")) == "disabled"
         assert "選択範囲を仮名化…" in menu_labels() and not window.cfg.ai_visible
         # 一覧の位置は、エディターの下（状態の欄の上）のまま
-        assert window._dictionary_frame.winfo_y() > window._editor_frame.winfo_y()
-        assert window.status.winfo_y() > window._dictionary_frame.winfo_y()
+        assert window._dictionary_frame.winfo_rooty() > window._editor_frame.winfo_rooty()
+        assert window.status.winfo_rooty() > window._dictionary_frame.winfo_rooty()
         # 語をすべて解除すると外せるが、その文書の間は出したまま
         window._unregister(next(iter(window.session.dictionary.entries)))
         assert window.ai_shown() and str(window.ai_check.cget("state")) == "normal"
@@ -3742,6 +3856,8 @@ def test_preview_toggle(window, tmp_path, monkeypatch):
     window.update()
     sash = int(window.panes.cget("sashwidth"))
     assert window.preview_shown() and window.preview_var.get()
+    window._place_panes(preview=600)        # はじめの幅は、前の試験で大きさを変えた順によって違うので、入りきる幅に決めておく
+    window.update()
     editor, preview = window._work_pane.winfo_width(), window._pane_widths()["preview"]
     laid = []
     monkeypatch.setattr(window, "_layout_pages", lambda keep=True: laid.append(keep))
@@ -3790,8 +3906,8 @@ def test_navigation_follows_cursor_and_click_moves_cursor(nav_window):
     w, tree = nav_window, nav_window.nav_tree
     w.text.mark_set("insert", "7.2")                    # 原告の本文
     w._show_current_line()
-    assert w._nav_current == "h1" and tree.selection() == ("h1",)
-    assert all(not _nav_image(w, i) for i in w._nav_items())          # ▼ などの画像は付けない
+    assert w._nav_current == "s1h1" and tree.selection() == ("s1h1",)
+    assert all((_nav_image(w, i) == str(w._nav_indent)) == (i != "s1") for i in w._nav_items())   # 見出しの画像は、透明な字下げだけ
     # カーソルのある見出しの地は、エディターの現在行と同じ薄い灰色。仮名リストの選んだ行も同じ（2026-11-27 班長指示）
     style = tk.ttk.Style(w)
     for t in (tree, w.tree):
@@ -3810,30 +3926,39 @@ def test_navigation_follows_cursor_and_click_moves_cursor(nav_window):
     labels = [str(c.cget("text")) for c in w.tree.master.master.winfo_children()[0].winfo_children()
               if isinstance(c, tk.ttk.Label)]
     assert labels[0] == "仮名リスト"
-    for index in ("1.0", "15.0"):                       # 最初の見出しの前・「以上」は、どの見出しにも属さない
+    for index in ("1.0", "15.0"):                       # 最初の見出しの前・「以上」は、どの見出しにも属さない（シートの名前を選ぶ）
         w.text.mark_set("insert", index)
         w._show_current_line()
-        assert w._nav_current is None and not tree.selection()
-    tree.item("h0", open=False)
+        assert w._nav_current == "s1" and tree.selection() == ("s1",)
+    tree.item("s1h0", open=False)
     w.text.mark_set("insert", "10.0")                   # 被告の本文（畳んだ「当事者」の中）
     w._update_nav_current(force=True)
-    assert w._nav_current == "h0"
-    tree.item("h0", open=True)
-    _nav_click(w, "h3")
-    assert w.text.index("insert") == "12.0" and w._nav_current == "h3"
+    assert w._nav_current == "s1h0"
+    tree.item("s1h0", open=True)
+    _nav_click(w, "s1h3")
+    assert w.text.index("insert") == "12.0" and w._nav_current == "s1h3"
     # 選んでいる見出しをもう一度クリックしても、見出しの行へ動かす
     w.text.mark_set("insert", "13.1")
-    _nav_click(w, "h3")
+    _nav_click(w, "s1h3")
     assert w.text.index("insert") == "12.0"
     assert w.raw_text() == NAV_TEXT                     # クリックでは文章を変えない
 
 
 def test_navigation_expand_and_collapse_all(nav_window):
-    """題の右の［展開］［折りたたむ］（2026-11-24 班長指示。名前は［展開］［折りたたむ］だけ。同日 班長指示）。一覧の見た目だけを変え、
+    """題の右の［展開］［折りたたむ］と［シートを追加］（2026-11-24・12-14 班長指示。名前は［展開］［折りたたむ］だけ。同日 班長指示）。一覧の見た目だけを変え、
     文章は変えない。畳んだ見出しの中のカーソルは、外側の見出しを選ぶ。欄は、題の行が入りきる幅より狭くならない。"""
     w, tree = nav_window, nav_window.nav_tree
-    assert [str(c.cget("text")) for c in w._nav_head.winfo_children()[1:]] == ["展開", "折りたたむ"]
-    assert all(b.cget("image") for b in (w.nav_expand_button, w.nav_collapse_button))         # アイコン付き
+    title, add = w._nav_head.winfo_children()[0], w.add_sheet_button        # ［シートを追加］は題のすぐ右（2026-12-14 班長指示）
+    assert 0 <= add.winfo_x() - (title.winfo_x() + title.winfo_width()) <= 10
+    expand, collapse = w.nav_expand_button, w.nav_collapse_button           # ［展開］［折りたたむ］は欄の右端（同）
+    assert add.winfo_x() + add.winfo_width() <= expand.winfo_x() < collapse.winfo_x()
+    assert collapse.winfo_x() + collapse.winfo_width() == w._nav_head.winfo_width()
+    # ［展開］［折りたたむ］と、エディターの上の［構文］［書式付き］は、アイコンだけにし（2026-12-14 班長指示）、説明に名前を出す
+    for b in (w.nav_expand_button, w.nav_collapse_button, *w.marks_buttons.values()):
+        assert b.cget("image") and str(b.cget("compound")) == "image" and b.winfo_reqwidth() < 50 * w.icons.scale
+        assert tooltip.TIPS[str(b.cget("text"))].startswith(f"［{b.cget('text')}］\n")
+    assert str(w.add_sheet_button.cget("compound")) != "image"
+    assert w.nav_min_width() <= NAV_DEFAULT_WIDTH * w.icons.scale           # 題の行のために、はじめの幅より広げない
     assert w._nav_pane.winfo_width() >= sum(c.winfo_reqwidth() for c in w._nav_head.winfo_children())
     w.text.mark_set("insert", "7.2")                    # 原告の本文
     w._show_current_line()
@@ -3843,32 +3968,57 @@ def test_navigation_expand_and_collapse_all(nav_window):
     # 押しても何も変わらないボタンは、押せない（灰色。2026-11-24 班長指摘）
     assert states() == ("disabled", "normal")                   # すべて開いている
     w.nav_collapse_button.invoke()
-    assert not tree.item("h0", "open") and tree.selection() == ("h0",) and w.raw_text() == NAV_TEXT
+    assert not tree.item("s1h0", "open") and tree.selection() == ("s1h0",) and w.raw_text() == NAV_TEXT
+    assert tree.bbox("s1h3") and not tree.bbox("s1h1")             # いちばん上のレベルの見出しは、見えたまま
     assert states() == ("normal", "disabled")                   # すべて畳んでいる
     w.nav_expand_button.invoke()
-    assert tree.item("h0", "open") and tree.selection() == ("h1",)
+    assert tree.item("s1h0", "open") and tree.selection() == ("s1h1",)
     assert states() == ("disabled", "normal")
     # 見出しの左の三角で1つだけ畳んだ・開いたときも合わせる
-    tree.item("h0", open=False)
+    tree.item("s1h0", open=False)
     tree.event_generate("<<TreeviewClose>>")
     w.update()
-    assert states() == ("normal", "disabled")
-    tree.item("h0", open=True)
+    assert states() == ("normal", "disabled")                   # シートの名前は畳めない（2026-12-15 班長指示）
+    tree.item("s1h0", open=True)
     tree.event_generate("<<TreeviewOpen>>")
     w.update()
     assert states() == ("disabled", "normal")
-    # 下のレベルの見出しがなければ、押せない
-    w._load_text("## 一\n## 二")
+    # 見出しがなければ、押せない
+    w._load_text("本文だけ")
     w.update()
     assert str(w.nav_expand_button.cget("state")) == "disabled" == str(w.nav_collapse_button.cget("state"))
+
+
+def test_navigation_sheet_has_no_triangle(nav_window):
+    """シートの名前には、折り畳みの三角を出さない（2026-12-15 班長指示）。見出しは、シートの名前より字下げして並べる。"""
+    w, tree = nav_window, nav_window.nav_tree
+    assert not tree.get_children("s1") and tree.parent("s1h0") == "" and tree.get_children("s1h0")
+
+    def spans(item):
+        """項目の行にある部品の、左の端。"""
+        x0, y, width, height = tree.bbox(item)
+        out = {}
+        for x in range(width):
+            out.setdefault(str(tree.identify_element(x, y + height // 2)), x)
+        return out
+    assert spans("s1h0")["Treeitem.indicator"] >= w._nav_indent.width()
+    assert spans("s1")["image"] < spans("s1h0")["Treeitem.indicator"]
+    # 見出しを持つシートの、三角の出ていた所を押しても、畳まれず、シートの名前を押したのと同じになる
+    w.text.mark_set("insert", "7.2")
+    x, y, width, height = tree.bbox("s1")
+    before = w._nav_items()
+    for seq in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+        tree.event_generate(seq, x=spans("s1").get("Treeitem.indicator", 1) + 2, y=y + height // 2)
+    w.update()
+    assert w._nav_items() == before and all(tree.bbox(i) for i in before)
 
 
 def test_navigation_drag_and_drop_moves_section(nav_window):
     """見出しをドラッグ アンド ドロップすると、属する見出し・本文と一緒に動く（「以上」は動かない）。Ctrl+Z 1回で戻る。"""
     w, tree = nav_window, nav_window.nav_tree
-    _, top, _, _ = tree.bbox("h0")
-    _nav_click(w, "h3", release=False)
-    x = tree.bbox("h3")[0] + 40
+    _, top, _, _ = tree.bbox("s1h0")
+    _nav_click(w, "s1h3", release=False)
+    x = tree.bbox("s1h3")[0] + 40
     tree.event_generate("<B1-Motion>", x=x, y=top + 2)
     w.update()
     assert w._nav_drop_line.winfo_ismapped()
@@ -3882,7 +4032,7 @@ def test_navigation_drag_and_drop_moves_section(nav_window):
     assert w.raw_text() == NAV_TEXT
     # 自分の範囲の中（自分の子の前）には置けない
     w.update()
-    assert w._nav_drop_target(0, tree.bbox("h1")[1] + 2) is None
+    assert w._nav_drop_target(0, tree.bbox("s1h1")[1] + 2) is None
     # 一覧の下の空いた所に放すと、最後の見出しの後（「以上」の前）へ
     target, _ = w._nav_drop_target(1, tree.winfo_height() - 5)
     assert target == 14
@@ -3891,11 +4041,11 @@ def test_navigation_drag_and_drop_moves_section(nav_window):
 def test_navigation_insert_and_select(nav_window):
     """右クリックのメニューの［前に見出しを挿入］［後に見出しを挿入］［小見出しを挿入］［見出しと本文を選択］（2026-11-24
     班長決定）。挿入は、字のない見出しを入れてエディターのカーソルをそこに置き（続けて打てる）、Ctrl+Z 1回で戻る。"""
-    w, tree = nav_window, nav_window.nav_tree
+    w = nav_window
     labels = [w.nav_menu.entrycget(i, "label") for i in range(w.nav_menu.index("end") + 1) if w.nav_menu.type(i) == "command"]
     assert labels == ["レベルを上げる", "レベルを下げる", "前に見出しを挿入", "後に見出しを挿入", "小見出しを挿入",
                       "見出しと本文を選択", "削除"]
-    _nav_click(w, "h3")                                  # 請求
+    _nav_click(w, "s1h3")                                  # 請求
     w.nav_menu.invoke("前に見出しを挿入")
     lines = w.raw_text().split("\n")
     assert lines[11:14] == ["## ", "", "## 請求"] and w.text.index("insert") == "12.3"
@@ -3906,18 +4056,18 @@ def test_navigation_insert_and_select(nav_window):
     w.text.edit_undo()                                   # 打った字を戻す
     w.nav_tree.event_generate("<<Undo>>")                # 挿入を Ctrl+Z 1回で戻す
     assert w.raw_text() == NAV_TEXT
-    _nav_click(w, "h0")                                  # 当事者：小見出しは、最後の小見出しの後
+    _nav_click(w, "s1h0")                                  # 当事者：小見出しは、最後の小見出しの後
     w.nav_menu.invoke("小見出しを挿入")
     lines = w.raw_text().split("\n")
     assert lines[9:13] == ["被告の本文", "", "### ", ""] and w.text.index("insert") == "12.4"
     w.nav_tree.event_generate("<<Undo>>")
-    _nav_click(w, "h0")
+    _nav_click(w, "s1h0")
     w.nav_menu.invoke("後に見出しを挿入")                    # 範囲の後（「請求」の前）
     assert w.raw_text().split("\n")[11:14] == ["## ", "", "## 請求"]
     w.nav_tree.event_generate("<<Undo>>")
     assert w.raw_text() == NAV_TEXT
     # 見出しと本文を選ぶ（属する見出し・本文。後ろの空行は含めない）
-    _nav_click(w, "h0")
+    _nav_click(w, "s1h0")
     w.nav_menu.invoke("見出しと本文を選択")
     assert w.text.get("sel.first", "sel.last") == "\n".join(NAV_TEXT.split("\n")[2:10])
     assert w.focus_get() is w.text and w.raw_text() == NAV_TEXT
@@ -3932,11 +4082,11 @@ def test_navigation_keys_and_menu(nav_window, monkeypatch):
     w.update()
     if w.focus_get() is not tree:
         pytest.skip("一覧がキーボードの焦点を得られなかった（ほかの画面を操作中など）")
-    _nav_click(w, "h0")
+    _nav_click(w, "s1h0")
     tree.event_generate("<Alt-Shift-Right>")             # レベルを下げる（属する見出しも）
     lines = w.raw_text().split("\n")
     assert (lines[2], lines[5], lines[8], lines[11]) == ("### 当事者", "#### 原告", "#### 被告", "## 請求")
-    assert w.focus_get() is tree and tree.selection() == ("h0",)
+    assert w.focus_get() is tree and tree.selection() == ("s1h0",)
     tree.event_generate("<Alt-Shift-Left>")
     assert w.raw_text() == NAV_TEXT
     tree.event_generate("<Alt-Shift-Left>")              # # より上にはしない（見出しが本文に変わらない）
@@ -3945,7 +4095,7 @@ def test_navigation_keys_and_menu(nav_window, monkeypatch):
     tree.event_generate("<<Undo>>")
     assert w.raw_text() == NAV_TEXT
     # Alt+Shift+↓：同じ親の次の見出しと入れ替える
-    _nav_click(w, "h1")
+    _nav_click(w, "s1h1")
     tree.event_generate("<Alt-Shift-Down>")
     lines = w.raw_text().split("\n")
     assert lines.index("### 被告") < lines.index("### 原告") < lines.index("## 請求")
@@ -3953,7 +4103,7 @@ def test_navigation_keys_and_menu(nav_window, monkeypatch):
     tree.event_generate("<Alt-Shift-Up>")
     assert w.raw_text() == NAV_TEXT
     # Delete：属する見出し・本文ごと消す
-    _nav_click(w, "h0")
+    _nav_click(w, "s1h0")
     tree.event_generate("<Delete>")
     assert w.raw_text() == ":=: 準備書面\n\n## 請求\n本文２\n\n--: 以上\n"
     assert "Ctrl+Z" in str(w.status.cget("text"))
@@ -3965,7 +4115,7 @@ def test_navigation_keys_and_menu(nav_window, monkeypatch):
         {label: str(w.nav_menu.entrycget(label, "state")) for label in ("レベルを上げる", "レベルを下げる", "削除")}))
     w._load_text("# 一\n## 二\n本文")
     w.update()
-    x, y, _, h = tree.bbox("h0")
+    x, y, _, h = tree.bbox("s1h0")
     tree.event_generate("<Button-3>", x=x + 40, y=y + h // 2)
     assert shown[-1] == {"レベルを上げる": "disabled", "レベルを下げる": "normal", "削除": "normal"}
     assert w.text.index("insert") == "1.0"

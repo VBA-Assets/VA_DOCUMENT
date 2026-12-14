@@ -1,4 +1,9 @@
-"""エディターの検索と置換（Ctrl+F・Ctrl+H）。"""
+"""検索と置換（Ctrl+F・Ctrl+H）。画面は1つで、すべてのシートを探し、見つかったシートに切り替える（Ver500。班長決定）。
+
+シートの中で探す・選ぶ・置き換える所は、テキスト（下の FindMixin）とテーブル（table/find_ops.py）で、同じ名前の処理を持つ：
+count_found・mark_found・clear_found・find_here・replace_here・replace_in_sheet。
+"""
+import re
 import tkinter as tk
 import unicodedata
 from tkinter import ttk
@@ -23,9 +28,10 @@ def search_word(text):
 
 
 class FindDialog(tk.Toplevel):
-    """エディターの検索と置換（メモ帳と同じく、開いたまま使える。2026-10-23 班長指示）。
+    """検索と置換の画面（メモ帳と同じく、開いたまま使える。2026-10-23 班長指示）。
 
-    エディターは常に仮名なので、仮名化した語（実名）を入れると記号を探す・記号にする。［すべて置換］は、Ctrl+Z 1回で元に戻せる。
+    シートの中身は常に仮名なので、仮名化した語（実名）を入れると記号を探す・記号にする。［すべて置換］は、シートごとに Ctrl+Z
+    1回で元に戻せる。
     ［検索］（Ctrl+F）では検索の欄とボタンだけを、［置換］（Ctrl+H）では置換の欄とボタンも出す（メモ帳・Word と同じ。
     2026-10-25 班長指摘。それまでは、どちらも同じ画面だった）。開いたまま、もう片方を押すと切り替わる。
     """
@@ -33,7 +39,6 @@ class FindDialog(tk.Toplevel):
     def __init__(self, main):
         super().__init__(main)
         self.main = main
-        self.text = main.text
         self.transient(main)
         self.resizable(False, False)
         self.configure(background=theme.WINDOW_BG)
@@ -102,111 +107,161 @@ class FindDialog(tk.Toplevel):
             else:
                 w.grid_remove()
 
-    def _nocase(self):
-        return not self.case_var.get()
-
     def _pattern(self):
-        """検索する文字列。仮名化した語（実名）で検索したときは、エディターの記号を探す（エディターは常に仮名。
+        """検索する文字列（re の形。なければ None）。仮名化した語（実名）で検索したときは、記号を探す（シートの中身は常に仮名。
         2026-10-24）。貼り付けた字の前後の空白・改行と、目に見えない字は除く（search_word）。"""
-        return self.main.session.dictionary.pseudonymize(search_word(self.find_var.get()))
+        word = self.main.session.dictionary.pseudonymize(search_word(self.find_var.get()))
+        return re.compile(re.escape(word), 0 if self.case_var.get() else re.IGNORECASE) if word else None
 
-    def _matches(self):
-        """見つかった箇所 [(始め, 終わり)] を、文書の初めから順に返す。"""
-        pattern = self._pattern()
-        out = []
-        if not pattern:
-            return out
-        start = "1.0"
-        while True:
-            count = tk.IntVar()
-            # elide：［マークダウン］を外して隠した記号の中も探す（Tk の検索は、隠した字を飛ばす。marks_view）
-            pos = self.text.search(pattern, start, stopindex="end", nocase=self._nocase(), elide=True, count=count)
-            if not pos or count.get() == 0:
-                break
-            end = f"{pos}+{count.get()}c"
-            out.append((pos, end))
-            start = end
-        return out
+    def _counts(self, pattern):
+        """シートごとの、見つかった数。"""
+        session = self.main.session
+        if pattern is None:
+            return [0] * len(session.sheets)
+        return [self.main.dispatch("count_found", pattern) if s is session.sheet else s.count(pattern)
+                for s in session.sheets]
 
     def mark_all(self):
-        self.text.tag_remove("found", "1.0", "end")
-        self.text.tag_remove("found_current", "1.0", "end")
-        matches = self._matches()
-        for a, b in matches:
-            self.text.tag_add("found", a, b)
-        if self.find_var.get():
-            self.message.configure(text=f"{len(matches)} 件見つかりました。" if matches else "見つかりません。")
-        else:
-            self.message.configure(text="")
-        return matches
+        """今のシートの見つかった所に色を付け、件数を出す。文字列を変えたとき・シートを切り替えたときに呼ぶ。"""
+        pattern = self._pattern()
+        self.main.dispatch("clear_found")
+        if pattern is not None:
+            self.main.dispatch("mark_found", pattern)
+        counts = self._counts(pattern)
+        total, here = sum(counts), counts[self.main.session.current]
+        text = f"{total} 件見つかりました。" if total else "見つかりません。"
+        if total and len(counts) > 1:
+            text = f"{total} 件見つかりました（このシートに {here} 件）。"
+        self.message.configure(text=text if self.find_var.get() else "")
 
     def find(self, forward=True):
+        """今の所の次（前）を探して選ぶ。今のシートの終わりまでになければ、次のシート（最後まで行ったら、初めのシート）に移る。"""
         pattern = self._pattern()
-        if not pattern:
+        if pattern is None:
             return False
-        count = tk.IntVar()
-        # elide：［マークダウン］を外して隠した記号の中も探す（Tk の検索は、隠した字を飛ばす。marks_view）
-        opts = {"nocase": self._nocase(), "elide": True, "count": count}
-        if forward:
-            start = self.text.index("sel.last") if self.text.tag_ranges("sel") else self.text.index("insert")
-            pos = self.text.search(pattern, start, stopindex="end", **opts) or \
-                self.text.search(pattern, "1.0", stopindex="end", **opts)
-        else:
-            start = self.text.index("sel.first") if self.text.tag_ranges("sel") else self.text.index("insert")
-            pos = self.text.search(pattern, start, stopindex="1.0", backwards=True, **opts) or \
-                self.text.search(pattern, "end", stopindex="1.0", backwards=True, **opts)
-        if not pos:
-            self.message.configure(text="見つかりません。")
-            return False
-        end = f"{pos}+{count.get()}c"
-        self.text.tag_remove("sel", "1.0", "end")
-        self.text.tag_add("sel", pos, end)
-        # 検索の画面に入力の場所があるとエディターの選択の色が薄くなるので、今の1か所に別の色を付ける
-        self.text.tag_remove("found_current", "1.0", "end")
-        self.text.tag_add("found_current", pos, end)
-        self.text.mark_set("insert", end if forward else pos)
-        self.text.see(pos)
-        return True
-
-    def _selection_matches(self):
-        if not self.text.tag_ranges("sel"):
-            return False
-        selected = self.text.get("sel.first", "sel.last")
-        pattern = self._pattern()
-        return selected == pattern if self.case_var.get() else selected.lower() == pattern.lower()
+        main = self.main
+        if main.dispatch("find_here", pattern, forward, False):
+            return True
+        sheets, now = main.session.sheets, main.session.current
+        step = 1 if forward else -1
+        for k in range(1, len(sheets) + 1):             # 最後は、今のシートの端から
+            at = (now + step * k) % len(sheets)
+            if at != now and not sheets[at].count(pattern):
+                continue
+            main.show_sheet(at)
+            if main.dispatch("find_here", pattern, forward, True):
+                return True
+        main.show_sheet(now)
+        self.message.configure(text="見つかりません。")
+        return False
 
     def replace_one(self):
         """選んでいる箇所が検索する文字列なら置き換え、次を検索する。"""
-        if not self.find_var.get():
+        pattern = self._pattern()
+        if pattern is None:
             return
-        if self._selection_matches():
-            first = self.text.index("sel.first")
-            with undoable(self.text):
-                self.text.delete("sel.first", "sel.last")
-                self.text.insert(first, self._replacement())
-            self.text.mark_set("insert", f"{first}+{len(self._replacement())}c")
+        self.main.dispatch("replace_here", pattern, self._replacement())
         self.find(True)
         self.mark_all()
 
     def replace_all(self):
-        matches = self._matches()
-        if not matches:
+        """すべてのシートの、見つかった所を置き換える（見ていたシートに戻る）。"""
+        pattern = self._pattern()
+        counts = self._counts(pattern)
+        if not any(counts):
             self.message.configure(text="見つかりません。")
             return
-        new = self._replacement()
-        with undoable(self.text):          # Ctrl+Z 1回で、すべて元に戻る
-            for a, b in reversed(matches):
-                self.text.delete(a, b)
-                self.text.insert(a, new)
+        main, new = self.main, self._replacement()
+        now, done = main.session.current, []
+        for at in [k for k in range(len(counts)) if k != now] + [now]:
+            if counts[at]:
+                main.show_sheet(at)
+                done.append(main.dispatch("replace_in_sheet", pattern, new))
+        main.show_sheet(now)
         self.mark_all()
-        self.message.configure(text=f"{len(matches)} 件を置換しました（Ctrl+Z で元に戻せます）。")
+        undo = "Ctrl+Z で元に戻せます" if len(counts) == 1 else f"{len(done)} 枚のシート。シートごとに、Ctrl+Z で元に戻せます"
+        self.message.configure(text=f"{sum(done)} 件を置換しました（{undo}）。")
 
     def _replacement(self):
-        """置き換える文字列（仮名化した語なら記号にする。エディターは常に仮名）。"""
+        """置き換える文字列（仮名化した語なら記号にする。シートの中身は常に仮名）。"""
         return self.main.session.dictionary.pseudonymize(self.replace_var.get())
 
     def close(self):
+        self.main.dispatch("clear_found")
+        self.withdraw()
+        self.main.focus_editor()
+
+
+class FindMixin:
+    """検索の画面を開く所と、テキストのシートの中の検索と置換（MainWindow に混ぜて使う）。"""
+
+    def on_find(self, replace):
+        """検索と置換の画面を開く（開いていれば前に出す）。テキストで選んでいる文字があれば、検索する文字列に入れる。"""
+        self.commit_cell()
+        selected = "" if self.table_active() else self._selection()
+        if self._find_dialog is None or not self._find_dialog.winfo_exists():
+            self._find_dialog = FindDialog(self)
+        self._find_dialog.show(selected if "\n" not in selected else "", replace)
+
+    def _open_find(self):
+        """開いている検索の画面（なければ None）。"""
+        d = self.__dict__.get("_find_dialog")
+        return d if d is not None and d.winfo_exists() and d.winfo_viewable() else None
+
+    def _found_places(self, pattern):
+        """見つかった箇所 [(行, 始めの字, 終わりの字)] を、文書の初めから順に返す。行ごとに探す（Tk の検索と違い、［書式付き］で
+        隠した記号の中も、そのまま探せる）。"""
+        return [(n, m.start(), m.end()) for n, line in enumerate(self.raw_text().split("\n"), start=1)
+                for m in pattern.finditer(line)]
+
+    def count_found(self, pattern):
+        return len(self._found_places(pattern))
+
+    def mark_found(self, pattern):
+        """見つかった所に色を付ける。"""
+        places = self._found_places(pattern)
+        if places:
+            self.text.tag_add("found", *(at for n, a, b in places for at in (f"{n}.{a}", f"{n}.{b}")))
+
+    def clear_found(self):
         self.text.tag_remove("found", "1.0", "end")
         self.text.tag_remove("found_current", "1.0", "end")
-        self.withdraw()
-        self.main.text.focus_set()
+
+    def find_here(self, pattern, forward, from_edge):
+        """選んでいる所（なければカーソル）の次（forward が偽なら前）の、見つかった所を選ぶ。from_edge なら、文章の端から探す。"""
+        places = self._found_places(pattern)
+        if not from_edge:
+            at = ("sel.last" if forward else "sel.first") if self.text.tag_ranges("sel") else "insert"
+            here = tuple(map(int, self.text.index(at).split(".")))
+            places = [(n, a, b) for n, a, b in places if ((n, a) >= here if forward else (n, b) <= here)]
+        if not places:
+            return False
+        n, start, end = places[0 if forward else -1]
+        a, b = f"{n}.{start}", f"{n}.{end}"
+        self.text.tag_remove("sel", "1.0", "end")
+        self.text.tag_add("sel", a, b)
+        # 検索の画面に入力の場所があるとエディターの選択の色が薄くなるので、今の1か所に別の色を付ける
+        self.text.tag_remove("found_current", "1.0", "end")
+        self.text.tag_add("found_current", a, b)
+        self.text.mark_set("insert", b if forward else a)
+        self.text.see(a)
+        return True
+
+    def replace_here(self, pattern, new):
+        """選んでいる字が探す字なら、new に置き換える。"""
+        if not self.text.tag_ranges("sel") or not pattern.fullmatch(self.text.get("sel.first", "sel.last")):
+            return
+        first = self.text.index("sel.first")
+        with undoable(self.text):
+            self.text.delete("sel.first", "sel.last")
+            self.text.insert(first, new)
+        self.text.mark_set("insert", f"{first}+{len(new)}c")
+
+    def replace_in_sheet(self, pattern, new):
+        """見つかった所をすべて new に置き換え、数を返す。Ctrl+Z 1回で、すべて元に戻る。"""
+        places = self._found_places(pattern)
+        with undoable(self.text):
+            for n, a, b in reversed(places):
+                self.text.delete(f"{n}.{a}", f"{n}.{b}")
+                self.text.insert(f"{n}.{a}", new)
+        return len(places)

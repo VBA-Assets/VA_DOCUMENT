@@ -65,19 +65,15 @@ def test_body_is_not_moved_by_header_and_footer():
     assert max(ln.page for ln in plain) >= 2
 
 
-def test_header_on_first_page_of_section_and_footer_on_every_page():
-    """ヘッダーは、文書の最初のページとセクション区切りの直後のページだけ（「別紙」「付紙」など）。フッターは
-    セクションの全ページ（2026-10-25 班長指示）。"""
-    ts, _, lines = layout(["[FOOTER] 本紙の下"] + BODY + ["[HEADER] 本紙", "<<<=", "[HEADER] --: 別紙", "[FOOTER] 別紙の下"]
-                          + BODY)
+def test_header_on_first_page_and_footer_on_every_page():
+    """ヘッダーは、シートの最初のページだけ（「別紙」「付紙」など）。フッターは全ページ（2026-10-25 班長指示）。"""
+    ts, _, lines = layout(["[FOOTER] 本紙の下"] + BODY + ["[HEADER] 本紙"])
     pages = max(ln.page for ln in lines)
-    second = min(ln.page for ln in lines if not ln.area and "".join(g.ch for g in ln.glyphs).endswith("請求原因")
-                 and ln.page > 1)
-    assert second > 2 and pages > second           # どちらのセクションも2ページ以上
+    assert pages > 1
     head = {ln.page: text_of(ln) for ln in area_lines(lines, HEADER)}
-    assert head == {1: "本紙", second: "別紙"}      # セクションの途中に書いても、最初のページに出る
+    assert head == {1: "本紙"}                      # 途中に書いても、最初のページに出る
     foot = {ln.page: text_of(ln) for ln in area_lines(lines, FOOTER)}
-    assert foot == {p: ("本紙の下" if p < second else "別紙の下") for p in range(1, pages + 1)}
+    assert foot == {p: "本紙の下" for p in range(1, pages + 1)}
     assert all(ln.row == -1 for ln in area_lines(lines))
     assert not ts.warnings
 
@@ -125,7 +121,7 @@ def test_overflow_moves_header_and_page_number_toward_edge():
     ts, _, lines = layout(["[HEADER] 行"] * 4 + ["本文"], KOUYOU, PAGE_NUMBER_TOP_RIGHT)
     pn = ts.page_number_baseline(1, PAGE_NUMBER_TOP_RIGHT)
     assert pn - HF_ABOVE == pytest.approx(HF_EDGE_MIN)
-    assert ts.warnings and "ヘッダー" in ts.warnings[0] and "1 ページ" in ts.warnings[0]
+    assert ts.warnings and "ヘッダー" in ts.warnings[0]
     # フッター：公用文（下の余白 20mm）で下中央のページ番号の上に置くと、ページ番号ごと下へずらす
     ts, _, lines = layout(["[FOOTER] 一", "本文"], KOUYOU)
     (foot,) = area_lines(lines)
@@ -184,10 +180,9 @@ def session(tmp_path):
 
 @pytest.mark.parametrize("page_number", [PAGE_NUMBER_BOTTOM_CENTER, PAGE_NUMBER_TOP_RIGHT])
 def test_reopen_recovers_words_only_in_header(session, tmp_path, page_number):
-    """ヘッダー・フッターにだけある実名も、構文ファイルと PDF の突き合わせで求まる（複数ページ・セクション）。"""
+    """ヘッダー・フッターにだけある実名も、構文ファイルと PDF の突き合わせで求まる（複数ページ）。"""
     session.settings.page_number = page_number
-    real = "\n".join(["[HEADER] --: 原告　甲野太郎"] + BODY + ["[FOOTER] :-: 担当　乙山花子", "<<<=",
-                      "[HEADER] --: 原告　甲野太郎", "別紙", "<<<=", "[HEADER] 別紙２", "本文"])
+    real = "\n".join(["[HEADER] --: 原告　甲野太郎"] + BODY + ["[FOOTER] :-: 担当　乙山花子"])
     pdf = tmp_path / "準備書面.pdf"
     session.save(real, pdf)
     assert "甲野" not in session.vamd_path.read_text(encoding="utf-8")

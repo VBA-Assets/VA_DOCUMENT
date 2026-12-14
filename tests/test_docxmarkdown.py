@@ -8,7 +8,8 @@ from pypdf import PdfReader
 from docxbuild import (dele, docx, field, ins, line_break, p, page_break, pic, png, sect, t, textbox)
 from va_document import config, vamd
 from va_document.docxmarkdown import DocxError, convert, notices
-from va_document.session import NoTextInDocx, Session
+from va_document.opening import NoTextInDocx
+from va_document.session import Session
 
 BUSINESS = vamd.Settings("Business").normalized()
 
@@ -70,7 +71,8 @@ def test_notices_tell_what_was_left_out():
 def test_session_does_not_leak_into_vamd_or_pdf(tmp_path):
     """開いて保存しても、取り込まなかった字は、構文ファイルにも PDF にも入らない。docx の名前・場所も書かない。"""
     src = tmp_path / "依頼者甲野の通知書.docx"
-    src.write_bytes(secret_docx())
+    data = secret_docx()        # 作り直すと、zip の中の時刻が変わることがあるので、取っておいて比べる
+    src.write_bytes(data)
     s = Session(config.AppConfig(vamd_folder=str(tmp_path / "構文ファイル")))
     r = s.open_docx(src)
     assert "変更履歴は、すべて承諾した後の字" in r.messages[0] and "コメント 1 個" in r.messages[0]
@@ -81,7 +83,7 @@ def test_session_does_not_leak_into_vamd_or_pdf(tmp_path):
     for word in SECRETS + ["依頼者甲野", str(tmp_path)]:
         assert word not in vamd_text and word not in pdf_text, word
     assert "契約を解除します" in pdf_text
-    assert src.read_bytes() == secret_docx()            # 開いた docx は書き換えない
+    assert src.read_bytes() == data                     # 開いた docx は書き換えない
 
 
 # ---------- 見出し・番号・書式 ----------

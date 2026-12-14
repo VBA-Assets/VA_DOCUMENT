@@ -4,8 +4,8 @@
 見出しの読み取りは、組むときと同じ document.parse を使う（右揃えの段落の後の # など、見出しとして組まれない行は載せない）。
 
 ・見出しの範囲：見出しの行から、次の同じか上のレベル（# の少ない）の見出しの手前まで。Word と同じく、下のレベルの見出しと
-  本文を含む。ただし、セクション区切り（<<<=）と、見出しの後の右揃えの段落（「以上」など。そこから先は見出しに変換しない）の
-  手前で終わる（それらは、どの見出しにも属さない。見出しを動かしても「以上」が付いてこないように）。
+  本文を含む。ただし、見出しの後の右揃えの段落（「以上」など。そこから先は見出しに変換しない）の手前で終わる（どの見出しにも
+  属さない。見出しを動かしても「以上」が付いてこないように）。
 ・見出しの前の空行：見出しの後ろの空行（次の見出しの前の空行）は、その見出しの範囲に入れて一緒に動かす。ただし、範囲の
   後ろが見出しでない見出し（その並びの最後の見出し）は、後ろの空行を残し、前の空行と一緒に動かす。見出しの前を1行あけて
   書いた文書で、見出しを入れ替えても、見出しと見出しの間の空行が崩れないようにするため。
@@ -13,8 +13,8 @@
 """
 from dataclasses import dataclass
 
-from .document import (BODY, BULLET, HEADING, HEADING_MARK_RE, NUMBER, RIGHT, SECTION_BREAK, move_wraps_after_marks,
-                       parse, split_lead_marks)
+from .document import (BODY, BULLET, HEADING, HEADING_MARK_RE, NUMBER, RIGHT, move_wraps_after_marks, parse,
+                       split_lead_marks)
 
 MAX_LEVEL = 9               # 見出しのレベルの上限（######### まで）
 EMPTY_LABEL = "（字のない見出し）"
@@ -28,7 +28,7 @@ class Heading:
     label: str              # 一覧に出す字（番号と見出しの字。組んだときと同じ番号）
     end: int                # 範囲の終わり（この行の手前まで）
     parent: int             # 親の見出し（headings の何番目か）。なければ -1
-    last: bool              # 範囲の後ろが見出しでない（セクション区切り・右揃えの段落・文書の終わり）
+    last: bool              # 範囲の後ろが見出しでない（右揃えの段落・文書の終わり）
 
 
 def _blank(line):
@@ -36,15 +36,12 @@ def _blank(line):
     return not line.strip()
 
 
-def headings(lines, dt):
-    """行のリストの見出しを、上から順に Heading のリストにする。dt は文書の種類（DocType）。"""
+def headings(lines, dt, counters=None):
+    """行のリストの見出しを、上から順に Heading のリストにする。dt は文書の種類（DocType）。counters は、見出しの番号の続き
+    （document.parse。終わりの値に書き換わる）。"""
     found, stops = [], []
     seen = False                    # 最初の見出し・リストを過ぎたか（document.parse と同じ）
-    for p in parse(lines, dt):
-        if p.kind == SECTION_BREAK:
-            stops.append(p.src_line)
-            seen = False
-            continue
+    for p in parse(lines, dt, counters):
         if p.kind in (HEADING, BULLET, NUMBER):
             seen = True
         if p.kind == HEADING:
@@ -120,7 +117,7 @@ def _take(lines, h):
 
 def move(lines, heads, k, target):
     """k 番目の見出しを、その範囲ごと target 行目（0 から）の前へ動かす。target は、見出しの行（その見出しの前へ）か、
-    見出しの範囲の終わり（セクション区切り・右揃えの段落・文書の終わり。その並びの最後へ）。
+    見出しの範囲の終わり（右揃えの段落・文書の終わり。その並びの最後へ）。
     (書き換えた行のリスト, 動かした見出しの行) を返す。動かせない（自分の範囲の中へ動かす）ときは None。"""
     h = heads[k]
     if h.line <= target <= h.end:

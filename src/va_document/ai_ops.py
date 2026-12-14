@@ -10,7 +10,36 @@ from . import APP_NAME, clipboard, config, errors, vamd
 from .dialogs import UNREGISTER, ChangedOutsideDialog, EditDialog, LoadEntriesDialog, RegisterDialog
 from .pseudonym import KINDS, NotRegistrable, token_label, trim_selection
 from .recover import PdfMismatch
-from .session import OtherFileMissing
+from .opening import OtherFileMissing
+
+
+def ask_token(parent, word, dictionary):
+    """仮名化する語 word の、種別と記号の字を尋ねて (種別, 記号の字) を返す。仮名化できない語（理由を知らせる）・取り消しなら None。
+    記号の英字は自動で振らず、利用者が必ず選ぶ（2026-10-25 班長決定）。"""
+    try:
+        dictionary.check(word)
+    except NotRegistrable as e:
+        messagebox.showerror(APP_NAME, str(e), parent=parent)
+        return None
+    return RegisterDialog(parent, word, dictionary).result
+
+
+def warn_taken_in(parent, origin, problems):
+    """AI の回答を取り込んだ後に、確かめてもらう点 problems を知らせる（なければ何もしない）。"""
+    if problems:
+        messagebox.showwarning(APP_NAME, f"{origin}を取り込みました。次の点を確かめてください。\n\n"
+                               + "\n\n".join(problems) + "\n\n取り込む前に戻すときは、Ctrl+Z を押してください。", parent=parent)
+
+
+def source_notes(content, review):
+    """状態の欄に出す、取り込んだ回答についての知らせ（前の版をもとにした回答・除いた行）。AI の画面が混ぜた内部の目印の行は、
+    除いて知らせる（2026-10-25 班長決定）。"""
+    notes = []
+    if review.older:
+        notes.append(f"前の版（版 {content.version}）をもとにした回答")
+    if content.dropped:
+        notes.append(f"AI の内部の目印と思われる行 {len(content.dropped)} 行（{content.dropped[0]}）を除きました")
+    return notes
 
 
 @dataclass
@@ -26,7 +55,7 @@ class DictionaryStep:
 
 
 class AiMixin:
-    """AI 連携の操作（MainWindow に混ぜて使う）。"""
+    """AI 連携の操作（MainWindow に混ぜて使う）。テーブルの仮名化・回答の取り込みは table/ai_ops.py。"""
 
     def _refresh_dictionary(self):
         self.tree.delete(*self.tree.get_children())
@@ -72,10 +101,10 @@ class AiMixin:
         if show == self.ai_shown():
             return
         if show:
-            self._dictionary_frame.pack(side="bottom", fill="x", before=self._editor_frame)
+            self._add_list_pane()
             self._ai_box.pack(before=self.ribbon, **self.AI_BOX_PACK)
         else:
-            self._dictionary_frame.pack_forget()
+            self._work_rows.forget(self._dictionary_frame)
             self._ai_box.pack_forget()
         self.after_idle(self._align_ribbon_heights)
 
@@ -90,13 +119,7 @@ class AiMixin:
                                    parent=self):
                 self._unregister(found.token)
             return
-        try:
-            self.session.dictionary.check(word)
-        except NotRegistrable as e:
-            messagebox.showerror(APP_NAME, str(e), parent=self)
-            return
-        # 記号の英字は自動で振らず、利用者が必ず選ぶ（2026-10-25 班長決定）
-        chosen = RegisterDialog(self, word, self.session.dictionary).result
+        chosen = ask_token(self, word, self.session.dictionary)
         if chosen is None:
             return
         before = self.raw_text()
@@ -167,13 +190,18 @@ class AiMixin:
         self.status.configure(text=message)
 
     def _after_dictionary_change(self, tokenize=True):
-        """仮名化した語を登録・変更・解除した後に、一覧・エディター・確認表示・題を新しくする。tokenize なら、
-        エディターに実名のまま残っている仮名化した語を記号にする（解除のときは要らない）。"""
+        """仮名化した語を登録・変更・解除した後に、ほかのシート・一覧・エディター・確認表示・題を新しくする。tokenize なら、
+        エディターに実名のまま残っている仮名化した語を記号にする（解除・Ctrl+Z のときは要らない）。"""
         self._refresh_dictionary()
+        self.session.pseudonymize_sheets()
+        if self.table_active():
+            self.table_pane.changed()
+            return
         if tokenize:
             self._tokenize_editor()
         self._highlight()
         self._render_preview()
+        self._refresh_navigation()      # シートの名前・ほかのシートの見出しの語も変わる
         self._update_title()
 
     def _unregister(self, token):
@@ -203,18 +231,25 @@ class AiMixin:
         if chosen is None:
             return
         if chosen == UNREGISTER:
-            self._unregister(e.token)
+            self.dispatch("_unregister", e.token)
             return
+        table = self.table_active()
+        if table:                           # テーブルでは、一覧も Ctrl+Z で戻せる
+            self.table_pane.grid.commit_edit()
+            self.table_pane.begin_change()
         try:
             old_word, old_token = self.session.edit(e.token, *chosen)
         except NotRegistrable as err:
+            if table:
+                self.table_pane.drop_change()
             messagebox.showerror(APP_NAME, str(err), parent=self)
             return
-        # 語か記号が変わると、覚えている登録・解除を戻せなくなる（Ctrl+Z で一覧は戻らない）
-        self._undo_steps.clear()
-        self._redo_steps.clear()
-        if old_token != e.token:
-            self._replace_in_editor(old_token, e.token)
+        if not table:
+            # 語か記号が変わると、覚えている登録・解除を戻せなくなる（Ctrl+Z で一覧は戻らない）
+            self._undo_steps.clear()
+            self._redo_steps.clear()
+            if old_token != e.token:
+                self._replace_in_editor(old_token, e.token)
         self._after_dictionary_change()  # 新しい語をエディターに打ってあれば、記号にする
         self.tree.selection_set(e.token)
         changes = []
@@ -229,6 +264,7 @@ class AiMixin:
         一覧に足す（2026-10-29 班長決定。検討_仮名化した語の読み込み.md）。対応表は、開き直すときと同じく PDF と構文ファイルを
         突き合わせてメモリの中で作り直す（クリップボード・ファイルに出さない）。食い違いが1つでもあれば何も読み込まず、
         読み込む前に一覧を見せて確かめる。選んだファイルの場所は覚えない。"""
+        self.commit_cell()
         path = filedialog.askopenfilename(parent=self, title="仮名化する語を読み込むファイル",
                                           filetypes=[("書式付きファイル・構文ファイル", f"*.pdf *{vamd.EXTENSION}"),
                                                      ("書式付きファイル（PDF）", "*.pdf"),
@@ -272,12 +308,15 @@ class AiMixin:
             return
         if not LoadEntriesDialog(self, loaded).ok:
             return
+        if self.table_active():
+            self.table_pane.begin_change()
         n = self.session.merge_entries(loaded)
         self._after_dictionary_change()     # エディターの読み込んだ語を、記号に置き換える
         self.status.configure(text=f"{loaded.pdf_path.name} の文書から、仮名化する語を {n} 語読み込みました。")
 
     def on_copy_vamd(self):
         """構文ファイルの中身をクリップボードに写す（直していれば、先に保存する）。"""
+        self.commit_cell()
         text = self.real_text()
         saved = ""
         if self.session.is_modified(text) or self.session.version == 0 or not self.session.vamd_path.exists():
@@ -291,7 +330,8 @@ class AiMixin:
         data = self.session.vamd_path.read_text(encoding="utf-8")
         self.clipboard_clear()
         self.clipboard_append(data)
-        self.status.configure(text=f"{saved}AI に渡す構文ファイル（仮名化済み）の中身をコピーしました。AI のチャット画面に貼り付けてください。")
+        only = "今のシートの、" if len(self.session.sheets) > 1 else ""
+        self.status.configure(text=f"{saved}{only}AI に渡す構文ファイル（仮名化済み）の中身をコピーしました。AI のチャット画面に貼り付けてください。")
 
     def on_copy_path(self):
         """構文ファイルのフルパスをクリップボードに写す（2026-10-24 班長指示）。保存していなければ写さない。"""
@@ -303,31 +343,62 @@ class AiMixin:
         self.status.configure(text=f"構文ファイルのパスをコピーしました：{path}")
 
     def on_import(self):
-        """［貼り付け］：クリップボードの AI の回答を、確認の画面なしでエディターに取り込む（2026-10-23 班長決定）。"""
+        """［貼り付け］：クリップボードの AI の回答を、確認の画面なしでエディターに取り込む（2026-10-23 班長決定）。回答に2つ以上の
+        シートがあれば、すべて取り込む（同じシートが2つあれば、前のもの）。"""
         clip = clipboard.peek(self).text           # コピーしたファイルのときは ""（パスを回答として読まない）
         if not vamd.has_separator(clip) and "==== VA Document" not in clip:
             messagebox.showinfo(APP_NAME, "クリップボードに AI の回答がありません。\n"
                                 "AI の画面で、回答のコードブロックのコピーボタンを押してから、［貼り付け］を押してください"
                                 "（回答の最初の行に「==== VA Document 文書ID …」の区切りの行が要ります）。", parent=self)
             return
-        self.take_in(clip, "回答")
+        self.commit_cell()
+        answers = {}
+        try:
+            for text in vamd.split_answers(clip):
+                s = self.session.sheets[self.session.sheet_for_answer(text)]
+                answers.setdefault(s.number, (s, text))
+        except (vamd.NoSeparator, vamd.OtherDocument) as e:
+            self._refuse_answer(e)
+            return
+        self.take_in(list(answers.values()), "AI の回答")
 
-    def take_in(self, answer_text, origin, check_outside=True):
-        """AI の回答（または外で書き換えられた構文ファイル）を、記号を実名に戻してエディターに入れ、保存する。
+    def _refuse_answer(self, e):
+        self.errors.record(e, "AI の回答の取り込み")
+        messagebox.showerror(APP_NAME, f"取り込めません。\n{e}", parent=self)
 
-        ・文書ID が違う・区切りの行がないときは、入れずに知らせる。
+    def take_in(self, answers, origin, taken=()):
+        """AI の回答（または外で書き換えられた構文ファイル）を取り込み、保存する。answers は (シート, 中身) の並びで、シートごとに
+        そのシートに切り替えて取り込み、すべて取り込んでから1回だけ保存する（1つずつ保存すると、まだ取り込んでいない構文ファイルを
+        上書きするため）。taken は、外で書き換えられた中身を取り込んだシートの番号（保存するときに、改めて尋ねない）。
+        取り込んで保存できたら True。"""
+        if self._refuse_view_only():
+            return False
+        notes = []
+        for s, text in answers:
+            self.show_sheet(self.session.sheets.index(s))
+            try:
+                got = self.dispatch("put_answer", text, origin)
+            except (vamd.NoSeparator, vamd.OtherDocument) as e:
+                self._refuse_answer(e)
+                return False
+            notes.append((f"「{self.session.sheet_name(s)}」：" if len(answers) > 1 else "") + "、".join(got))
+        saved = self.on_save(taken, allow_unknown=True)
+        head = f"{origin}を取り込み、版 {self.session.version} を保存しました。" if saved else \
+            f"{origin}を取り込みました（まだ保存していません）。"
+        self.status.configure(text=head + "　" + "　".join(notes) + "。Ctrl+Z で取り込む前に戻せます。")
+        return saved
+
+    def put_answer(self, answer_text, origin):
+        """AI の回答（または外で書き換えられた構文ファイル）を、エディターに入れる（テーブルは table/ai_ops.py）。
+
+        ・文書ID が違う・区切りの行がないときは、入れずに例外を出す。
         ・変わった段落・増えた段落は、エディターの右端に青い線を付けて示す（次に取り込むまで残る）。
         ・記号・配置の記号の問題と、消えた段落は、あるときだけ知らせる。Ctrl+Z 1回で元に戻せる。
-        取り込んで保存できたら True。
+        状態の欄に出す知らせの並びを返す。
         """
         text = self.real_text()
-        try:
-            content, r = self.session.review_answer(answer_text, text)
-        except (vamd.NoSeparator, vamd.OtherDocument) as e:
-            self.errors.record(e, "AI の回答の取り込み")
-            messagebox.showerror(APP_NAME, f"取り込めません。\n{e}", parent=self)
-            return False
-        new_text = self.session.apply_answer(content, text)
+        content, r = self.session.review_answer(answer_text, text)
+        new_text = self.session.apply_answer(content)
         self._replace_undoable(self.session.body(new_text))      # エディターは仮名のまま
         self.text.tag_remove("changed", "1.0", "end")
         for k in r.changed_lines:
@@ -353,28 +424,34 @@ class AiMixin:
             restored = [self.session.dictionary.restore(ln)[0] for ln in r.removed]
             more = f"\n　ほか {len(restored) - 10} 段落" if len(restored) > 10 else ""
             problems.append(f"消えた段落（{len(restored)}）：\n" + "\n".join(f"　{ln[:50]}" for ln in restored[:10]) + more)
-        if problems:
-            messagebox.showwarning(APP_NAME, f"AI の{origin}を取り込みました。次の点を確かめてください。\n\n"
-                                   + "\n\n".join(problems) + "\n\n取り込む前に戻すときは、Ctrl+Z を押してください。",
-                                   parent=self)
-        saved = self.on_save(check_outside=check_outside, allow_unknown=True)
+        warn_taken_in(self, origin, problems)
         notes = [f"変わった・増えた段落 {len(r.changed_lines)}（右の青い線）"]
         if r.removed:
             notes.append(f"消えた段落 {len(r.removed)}")
-        if r.older:
-            notes.append(f"前の版（版 {content.version}）をもとにした回答")
-        if content.dropped:
-            # AI の画面が混ぜた内部の目印の行は、除いて知らせる（2026-10-25 班長決定）
-            notes.append(f"AI の内部の目印と思われる行 {len(content.dropped)} 行（{content.dropped[0]}）を除きました")
-        head = f"AI の{origin}を取り込み、版 {self.session.version} を保存しました。" if saved else \
-            f"AI の{origin}を取り込みました（まだ保存していません）。"
-        self.status.configure(text=head + "　" + "、".join(notes) + "。Ctrl+Z で取り込む前に戻せます。")
-        return saved
+        return notes + source_notes(content, r)
 
-    def _import_outside(self):
-        """外で書き換えられた構文ファイルの中身を、［貼り付け］と同じく取り込み、保存する。"""
-        self._declined_stamp = self.session.outside_stamp()
-        return self.take_in(self.session.outside_vamd_text(), "用ファイル（外で書き換えたもの）", check_outside=False)
+    def _ask_outside(self, sheets, at_save):
+        """構文ファイルが外で書き換えられたシート sheets について、どうするかを尋ねる（ChangedOutsideDialog の result）。2つ以上
+        あるときも、まとめて1回だけ尋ねる。"""
+        s = self.session
+        if s.sheet not in sheets:
+            self.show_sheet(s.sheets.index(sheets[0]))      # ほかのシートなら、そのシートを見せてから尋ねる
+        names = [s.sheet_name(x) for x in sheets] if len(s.sheets) > 1 else []
+        return ChangedOutsideDialog(self, at_save, names).result
+
+    def _import_outside(self, sheets, taken=()):
+        """シート sheets の、外で書き換えられた構文ファイルの中身を、［貼り付け］と同じく取り込み、保存する。取り込めないものが
+        1つでもあれば、どれも取り込まない（保存すると、そのファイルを上書きするため）。"""
+        self.commit_cell()
+        answers = [(s, self.session.outside_vamd_text(s)) for s in sheets]
+        try:
+            for s, text in answers:
+                if self.session.sheets[self.session.sheet_for_answer(text)] is not s:
+                    raise vamd.OtherDocument(f"シート「{self.session.sheet_name(s)}」の構文ファイルが、別のシートの中身に書き換えられています。")
+        except (vamd.NoSeparator, vamd.OtherDocument) as e:
+            self._refuse_answer(e)
+            return False
+        return self.take_in(answers, "構文ファイル（外で書き換えたもの）", [*taken, *(s.number for s in sheets)])
 
     def _on_focus_in(self, event=None):
         """VA Documentの画面に戻ったとき、構文ファイルが外で書き換えられていれば、取り込むかを尋ねる
@@ -389,16 +466,24 @@ class AiMixin:
         # なっていた。2026-11-24、班長の PC の誤りの記録で見つけた。Ver304 からあった）
         if self._checking_outside or self.tk.call("grab", "current"):
             return
+        s = self.session
+        if s.read_only:
+            return
         try:
-            if not self.session.vamd_changed_outside() or self.session.outside_stamp() == self._declined_stamp:
-                return
+            stamps = {x.number: s.outside_stamp(x) for x in s.outside_sheets()}
         except OSError:
+            return
+        sheets = [x for x in s.sheets if x.number in stamps and stamps[x.number] != self._declined_stamps.get(x.number)]
+        if not sheets:
             return
         self._checking_outside = True
         try:
-            choice = ChangedOutsideDialog(self, at_save=False).result
-            self._declined_stamp = self.session.outside_stamp()
+            if self._stop_if_saved_elsewhere():
+                self._declined_stamps.update(stamps)
+                return
+            choice = self._ask_outside(sheets, at_save=False)
+            self._declined_stamps.update(stamps)
             if choice == "import":
-                self._import_outside()
+                self._import_outside(sheets)
         finally:
             self._checking_outside = False

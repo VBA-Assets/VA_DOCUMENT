@@ -1,4 +1,5 @@
-"""確認表示：組んだ PDF の全ページを縦に並べて表示し、エディターと連動させる（仕様.md の4）。ページはいつも欄の幅に
+"""プレビュー：組んだ PDF の、今のシートのページを縦に並べて表示し、テキストの欄と連動させる（仕様.md の4）。テーブルのシート
+のページの並べ方・連動は table/preview.py（PDF と、ページを並べる canvas は、ここのものを使う）。ページはいつも欄の幅に
 合わせる（拡大・縮小とページ送りのボタンは置かない。ページは、エディターのカーソル・ホイール・スクロールバーで送る。
 2026-10-30 班長決定）。
 
@@ -8,7 +9,7 @@ import tkinter as tk
 
 from . import errors, theme
 from .pdfpages import PdfPages
-from .pdfwriter import FontNotEmbeddable
+from .fonts import FontNotEmbeddable
 from .pseudonym import TOKEN_RE
 
 
@@ -23,8 +24,9 @@ class PreviewMixin:
 
     def _render_preview(self):
         text = self.real_text()
+        self._preview_stale = True
         try:
-            data = self.session.preview_pdf(text, highlight=True)     # 蛍光ペンは確認表示だけで塗る
+            data = self.session.preview_pdfs(text)      # 蛍光ペンは確認表示だけで塗る
         except FontNotEmbeddable as e:
             self.errors.record(e, "プレビュー")
             self.status.configure(text=str(e))
@@ -35,7 +37,8 @@ class PreviewMixin:
             return
         if self._preview_doc is not None:
             self._preview_doc.close()
-        self._preview_doc = PdfPages(data)
+        self._preview_doc = PdfPages(*data)
+        self._preview_stale = False
         # プレビューを隠している間は、ページを画像にしない（出したときに並べる。panes.on_toggle_preview）。組むのは続ける
         # （ヘッダーが入りきらないなどの知らせを出し、印刷・保存と同じ組み方を確かめるため）
         if self.preview_shown():
@@ -55,25 +58,31 @@ class PreviewMixin:
 
     def _fit_zoom(self):
         """ページを欄の幅いっぱいに合わせる倍率。"""
-        return max(self.canvas.winfo_width(), 100) / self._preview_doc.size(0)[0]
+        return max(self.canvas.winfo_width(), 100) / self._preview_doc.size(self._page_first)[0]
 
     def _layout_pages(self, keep=True):
-        """全ページを縦に並べる（スクロールバー・ホイールでページをまたいで送れる）。
+        """今のシートの全ページを縦に並べる（スクロールバー・ホイールでページをまたいで送れる）。
 
         画像にするのは、見えているページだけとする（長い文書でも、組み直すたびに重くならない）。
         組み直したときは、表示していた位置（全体の何割か）を保つ。
         """
         doc = self._preview_doc
-        if doc is None or not len(doc):
+        if self.table_active():
+            self._page_tops = []
+            self.table_pane.draw_preview()
             return
+        first, count = self.session.page_first, self.session.sheet.pages
+        if doc is None or not count or first + count > len(doc):
+            return
+        self._page_first = first
         fraction = self.canvas.yview()[0] if keep else 0.0
         zoom = self._fit_zoom()
         width = max(self.canvas.winfo_width(), 100)
-        page_w, page_h = doc.size(0)
+        page_w, page_h = doc.size(first)
         self._page_size = (round(page_w * zoom), round(page_h * zoom))
         pw, ph = self._page_size
         self._page_x = 0
-        self._page_tops = [k * (ph + PAGE_GAP) for k in range(len(doc))]
+        self._page_tops = [k * (ph + PAGE_GAP) for k in range(count)]
         self._page_images = {}
         self._page_pixels = {}      # ページの画像（Pillow。現在行の帯を切り出す。_show_caret）
         self._render_zoom = zoom
@@ -136,6 +145,8 @@ class PreviewMixin:
         白地なので、段落の帯を切り出し、地を灰色にした画像を上に重ねる（字・蛍光ペン・仮名化した語の色は、そのまま見える）。
         """
         self._caret_job = None
+        if self.table_active() or self._preview_doc is None:
+            return
         self.canvas.delete("caret")
         self._caret_images, self._caret_bands = [], []
         if not self.preview_shown() or self._editor_is_empty():     # 字のないときは帯を出さない（2026-12-02 班長指摘）
@@ -187,6 +198,9 @@ class PreviewMixin:
 
     def on_preview_click(self, event):
         """確認表示でクリックした字の位置に、エディターのカーソルを動かす。"""
+        if self.table_active():
+            self.table_pane.on_preview_click(event)
+            return
         m = self.session.layout_map
         if m is None or not self._page_tops:
             return
@@ -219,7 +233,10 @@ class PreviewMixin:
 
     def _render_visible(self):
         doc = self._preview_doc
-        if doc is None or not self._page_tops or len(self._page_tops) != len(doc):
+        if self.table_active():
+            self.table_pane.render_visible_pages()
+            return
+        if doc is None or not self._page_tops or self._page_first + len(self._page_tops) > len(doc):
             return
         top = self.canvas.canvasy(0)
         bottom = self.canvas.canvasy(self.canvas.winfo_height())
@@ -228,7 +245,7 @@ class PreviewMixin:
         for k, y in enumerate(self._page_tops):
             if y + ph < top - ph or y > bottom + ph or k in self._page_images:
                 continue
-            pixels = doc.render(k, self._render_zoom)
+            pixels = doc.render(self._page_first + k, self._render_zoom)
             self._page_pixels[k] = pixels.image().convert("RGB")
             self._page_images[k] = tk.PhotoImage(data=pixels.png())
             self.canvas.create_image(self._page_x, y, image=self._page_images[k], anchor="nw")
@@ -240,10 +257,11 @@ class PreviewMixin:
         if self.canvas.yview()[0] <= 0:
             self._preview_page = 0
         elif self.canvas.yview()[1] >= 1:
-            self._preview_page = len(doc) - 1
+            self._preview_page = len(self._page_tops) - 1
         else:
             self._preview_page = self._page_at(top + self.canvas.winfo_height() / 2)
-        self.page_label.configure(text=f"{self._preview_page + 1} / {len(doc)}")
+        # ページの番号は、文書全体での番号（印刷の画面の「ページを指定」に入れる番号と同じ）
+        self.page_label.configure(text=f"{self._page_first + self._preview_page + 1} / {len(doc)}")
 
     def _total_height(self):
         """確認表示の全ページを並べた高さ（画素）。"""

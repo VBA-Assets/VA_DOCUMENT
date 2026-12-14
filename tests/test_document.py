@@ -1,7 +1,7 @@
 """マークダウンの読み取り（仕様.md の5）。"""
 from va_document.doctypes import DOC_TYPES
 from va_document.document import (BLANK, BODY, BULLET, CENTER, HEADING, NUMBER, PAGE_BREAK, RIGHT,
-                                      SECTION_BREAK, TITLE, TOC, parse)
+                                      TITLE, TOC, parse)
 from va_document.layout import Typesetter
 
 SAIBAN = DOC_TYPES["Saiban"]
@@ -37,7 +37,8 @@ def test_align_marks():
 def test_line_marks():
     # 空の行は、Word の空の段落と同じく1行の空き（2026-10-23 班長決定）
     ps = parse(["前", "", "<<<", "<<<=", "後"], SAIBAN)
-    assert [p.kind for p in ps] == [BODY, BLANK, PAGE_BREAK, SECTION_BREAK, BODY]
+    # Ver440 までのセクション区切り（<<<=）はなくし、字のまま組む（2026-12-14 班長決定。シートを分ける）
+    assert [(p.kind, p.text) for p in ps] == [(BODY, "前"), (BLANK, ""), (PAGE_BREAK, ""), (BODY, "<<<="), (BODY, "後")]
 
 
 def test_symbol_marks_need_space_or_line_end():
@@ -63,12 +64,9 @@ def test_leading_space_becomes_indent_before_first_heading():
 
 
 def test_stop_after_right_aligned():
-    """見出しの後に右揃えの段落が来たら、次のセクション区切りまで変換しない（VA公用文と同じ）。"""
-    ps = parse(["# 主張", "本文", "--: 以上", "# 別紙の見出し", "- 項目", "<<<=", "# 新しい見出し"],
-               SAIBAN)
+    """見出しの後に右揃えの段落が来たら、終わりまで変換しない（VA公用文と同じ）。"""
+    ps = parse(["# 主張", "本文", "--: 以上", "# 別紙の見出し", "- 項目"], SAIBAN)
     assert [(p.kind, p.text, p.body_level) for p in ps[3:5]] == [(BODY, "# 別紙の見出し", 0), (BODY, "- 項目", 0)]
-    # セクション区切りの後は、変換を再開し、番号を第１から振り直す
-    assert (ps[6].kind, ps[6].number) == (HEADING, "第１　")
 
 
 def test_page_break_keeps_numbering():
@@ -76,10 +74,9 @@ def test_page_break_keeps_numbering():
     assert [p.number for p in ps if p.kind == HEADING] == ["第１　", "第２　"]
 
 
-def test_layout_page_and_section_breaks_and_blank():
+def test_layout_page_breaks_and_blank():
     ts = Typesetter(SAIBAN)
-    lines = ts.layout(parse(["一", "", "二", "<<<", "三", "<<<", "<<<=", "四"],
-                            SAIBAN))
+    lines = ts.layout(parse(["一", "", "二", "<<<", "三", "<<<", "<<<", "四"], SAIBAN))
     assert [(ln.page, ln.row, "".join(g.ch for g in ln.glyphs)) for ln in lines] == [
         (1, 0, "一"), (1, 2, "二"), (2, 0, "三"), (3, 0, "四")]
 
@@ -105,8 +102,7 @@ def test_full_width_space_indents_first_line():
     段落の後、->N の段落では1行目だけを1字下げ、見出しの後の本文では取り除いてインデントを付け直す。"""
     ts = Typesetter(SAIBAN)
     long = "前文" * 40
-    ps = parse(["　" + long, "# 見出し", "　本文", "--: 以上", "　別紙", "->2 　別紙の段落", "<<<=", "　後の前文"],
-               SAIBAN)
+    ps = parse(["　" + long, "# 見出し", "　本文", "--: 以上", "　別紙", "->2 　別紙の段落"], SAIBAN)
     assert (ps[0].text, ps[0].first_indent) == (long, 1)
     lines = ts.layout(ps)
     first, second = lines[0], lines[1]
@@ -114,7 +110,6 @@ def test_full_width_space_indents_first_line():
     assert (ps[2].text, ps[2].body_level) == ("本文", 1)
     assert (ps[4].kind, ps[4].text, ps[4].body_level, ps[4].first_indent) == (BODY, "別紙", 0, 1)
     assert (ps[5].text, ps[5].left_indent, ps[5].first_indent) == ("別紙の段落", 2, 1)
-    assert (ps[7].text, ps[7].body_level, ps[7].first_indent) == ("後の前文", 0, 1)
     row = [ln for ln in ts.layout(ps) if "".join(g.ch for g in ln.glyphs) == "別紙"][0]
     assert row.glyphs[0].x == ts.pitch
 
@@ -125,3 +120,11 @@ def test_old_first_line_mark_is_text():
     assert (ps[0].text, ps[0].first_indent) == ("-> 前文", 0)
     assert (ps[2].kind, ps[2].text, ps[2].body_level) == (BODY, "-> 本文", 1)
     assert (ps[3].kind, ps[3].number) == (HEADING, "第２　")
+
+
+def test_technical_numbers_without_upper_level():
+    """技術文書で、上のレベルの見出しがまだないときは、番号の頭や途中に「.」だけを残さない（2026-12-15 班長指摘。.1. → 1.）。"""
+    def numbers(*lines):
+        return [p.number for p in parse(list(lines), DOC_TYPES["Technical"])]
+    assert numbers("## 名称", "## 目的", "### 確保", "### 効率", "## 概要", "### 内容") == ["1.", "2.", "2.1.", "2.2.", "3.", "3.1."]
+    assert numbers("# 概要", "## 範囲", "### 細目", "# 準備", "### 細目") == ["1.", "1.1.", "1.1.1.", "2.", "2.1."]
