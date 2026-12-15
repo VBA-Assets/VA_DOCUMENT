@@ -319,13 +319,16 @@ class GridDraw:
         return lines
 
     def _raw_place(self, lines, box, size, padding):
-        """行を、セルの左・上に寄せて置く（配置の記号のないセルの、仕上がりと同じ位置）。"""
-        x0, y0, _, _ = box
+        """行を、セルの左に寄せ、上下の中央に置く（配置の記号のないセルの、仕上がりと同じ位置。上下の既定を中央にした
+        2026-12-15 から。それまでは上。2026-12-15 班長指摘「構文モードで表示中、テキストの位置が「上」になっている」）。
+        セルに入りきらないときは、上の端から置く（仕上がりと同じ）。"""
+        x0, y0, _, y1 = box
         ascent = self._metrics(size)[0]
         step = size * LINE_GAP
+        top = y0 + max(y1 - y0 - step * len(lines), 0.0) / 2
         placed = []
         for k, line in enumerate(lines):
-            y = y0 + step * k + (step - size) / 2 + size * ASCENT - ascent
+            y = top + step * k + (step - size) / 2 + size * ASCENT - ascent
             x = x0 + padding
             for w, chars, _ in line:
                 ch, _, i = chars[0]
@@ -334,7 +337,7 @@ class GridDraw:
         return placed
 
     def _draw_raw(self, r, c, text, box, size, padding, registered, wrap):
-        """［構文］を出しているとき：セルの字を記号付きのまま、左・上に寄せて組み、記号の字を青く出す（VA Document のエディターと
+        """［構文］を出しているとき：セルの字を記号付きのまま、左に寄せ、上下の中央に組み、記号の字を青く出す（VA Document のエディターと
         同じ色。2026-11-28 班長決定）。配置・太字などの書式は当てない（記号で読む）。仮名化した語の記号の地は薄い緑。
 
         字は、必ずセルの中に収める。記号の分だけ字が長くなるので、そのまま組むと、折り返した行が上下のセルに重なり、折り返さない

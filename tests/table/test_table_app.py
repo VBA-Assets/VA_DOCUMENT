@@ -1253,7 +1253,8 @@ def _pick(app, button, label):
 
 
 def test_alignment_lists(app):
-    """「書式」の左右・上下の配置は、2つのドロップダウンリスト。既定は左・上で、今のセルの配置を出す（2026-12-13 班長指示）。"""
+    """「書式」の左右・上下の配置は、2つのドロップダウンリスト。既定は左・中央で、今のセルの配置を出す（2026-12-13 班長指示。
+    上下の既定は、2026-12-15 班長指示で上から中央に改め、記号は中央に付けず、上に付けるようにした）。"""
     g, s = app.grid, app.current_sheet
     shown = lambda: (app.align_button.cget("text"), app.valign_button.cget("text"))
     for button, labels in ((app.align_button, ["左", "中央", "右"]), (app.valign_button, ["上", "中央", "下"])):
@@ -1264,25 +1265,44 @@ def test_alignment_lists(app):
     s.set_text(1, 1, "->2 架空")
     app.changed()
     g.select(1, 1)
-    assert shown() == ("左", "上")
+    assert shown() == ("左", "中央")
     _pick(app, app.align_button, "右")
     _pick(app, app.valign_button, "下")
     assert s.text(1, 1) == "--: :_: ->2 架空" and shown() == ("右", "下")
     _pick(app, app.valign_button, "下")                      # もう一度選んでも、外れない
     assert s.text(1, 1) == "--: :_: ->2 架空"
     g.select(2, 2)
-    assert shown() == ("左", "上")
+    assert shown() == ("左", "中央")
     g.select_range(1, 1, 1, 2)
-    _pick(app, app.valign_button, "中央")                    # 選んだセルのうち、字のあるセルだけ
-    assert s.text(1, 1) == "--: :|: ->2 架空" and s.text(1, 2) == ""
+    _pick(app, app.valign_button, "上")                      # 選んだセルのうち、字のあるセルだけ
+    assert s.text(1, 1) == "--: :^: ->2 架空" and s.text(1, 2) == ""
     app.on_undo()
     s = app.current_sheet                                    # 元に戻すと、シートは別の物に替わる
     assert s.text(1, 1) == "--: :_: ->2 架空" and s.text(1, 2) == ""
     g.select(1, 1)
     _pick(app, app.align_button, "左")
-    _pick(app, app.valign_button, "上")
-    assert s.text(1, 1) == "->2 架空" and shown() == ("左", "上")
+    _pick(app, app.valign_button, "中央")
+    assert s.text(1, 1) == "->2 架空" and shown() == ("左", "中央")
+    app.begin_change()
+    s.set_text(1, 1, ":|: 架空")                              # Ver500 までの中央の記号も読み、選び直すと外す
+    app.changed()
+    g.select(1, 1)
+    assert shown() == ("左", "中央")
+    _pick(app, app.valign_button, "下")
+    _pick(app, app.valign_button, "中央")
+    assert s.text(1, 1) == "架空"
     assert not any(app.bind(f"<Control-Key-{k}>") for k in "eE")      # Ctrl+E は中央揃えにしない（2026-12-13 班長指示）
+
+
+def test_raw_view_places_text_in_the_middle(app):
+    """［構文］の表示でも、セルの字を上下の中央に置く。入りきらない字は、上の端から置く（2026-12-15 班長指摘「構文モードで
+    表示中、テキストの位置が「上」になっている」）。"""
+    g = app.grid
+    size = 20.0
+    lines = g._raw_lines("架空", size, None)
+    top = lambda height: g._raw_place(lines, (0, 0, 200, height), size, 2)[0].y
+    assert abs(top(200) - top(100) - 50) < 1e-6
+    assert top(1) == top(2)                                  # 入りきらないときは、上の端から
 
 
 def test_alignment_skips_cells_without_text(app):
@@ -1317,10 +1337,10 @@ def test_alignment_lists_in_cell_editor(app):
     app.changed()
     g.select(1, 1)
     g.begin_edit()
-    _pick(app, app.valign_button, "中央")
-    assert g.editor_text() == ":|: 架空" and app.valign_button.cget("text") == "中央"
+    _pick(app, app.valign_button, "上")
+    assert g.editor_text() == ":^: 架空" and app.valign_button.cget("text") == "上"
     g.cancel_edit()
-    assert s.text(1, 1) == "架空" and app.valign_button.cget("text") == "上"
+    assert s.text(1, 1) == "架空" and app.valign_button.cget("text") == "中央"
 
 
 def test_cut_and_paste_moves_everything(app, monkeypatch):

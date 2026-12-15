@@ -259,7 +259,7 @@ def test_diagonals(cfg, tmp_path):
 
 
 def test_vertical_alignment(cfg, tmp_path):
-    """上下の配置は、決めてあるものだけを取り込む（決めていないセルは既定の上）。"""
+    """上下の配置は、決めてあるものだけを取り込む（決めていないセルは既定の中央。2026-12-15 から）。"""
     wb = openpyxl.Workbook()
     ws = wb.active
     for col, vertical in enumerate((None, "top", "center", "bottom"), 1):
@@ -269,4 +269,4 @@ def test_vertical_alignment(cfg, tmp_path):
     s = TableDoc(cfg)
     s.open_excel(path)
     sh = s.tables[0]
-    assert [sh.text(0, c) for c in range(4)] == ["架空", "架空", ":|: 架空", ":_: 架空"]
+    assert [sh.text(0, c) for c in range(4)] == ["架空", ":^: 架空", "架空", ":_: 架空"]

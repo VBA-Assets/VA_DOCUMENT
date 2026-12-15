@@ -114,7 +114,7 @@ def layout_text(*args, **options):
 
 def arrange(text, box, size, padding, measure, doc_type=None, glyph_index_offset=0, wrap=True, images=False):
     """字（記号入り）を、箱 (左, 上, 右, 下) の中に組み、([Glyph], 図の場所) を返す。上下の位置は、行頭の記号で
-    決める（:|: 中央・:_: 下。なければ上）。wrap が偽なら、箱の幅で折り返さない（セルの中の改行だけで行を分け、配置に合わせて箱の外へはみ出す。
+    決める（:^: 上・:_: 下。なければ中央。入りきらない字は上の端から）。wrap が偽なら、箱の幅で折り返さない（セルの中の改行だけで行を分け、配置に合わせて箱の外へはみ出す。
     Excel の「文字列を折り返す」を外したとき）。
 
     図の記号があれば、記号の上の行の字を箱の上の端、下の行の字を下の端、同じ行の前の字を左の端、後ろの字を右の端に置き（左右の
@@ -132,7 +132,9 @@ def arrange(text, box, size, padding, measure, doc_type=None, glyph_index_offset
     width = max(x1 - x0 - left_pad - right_pad, size)
     step = size * LINE_GAP
     slack = marks.slack(text)[1]                # 空いた高さのうち、字の上に取る割合
-    start = lambda lines, top, bottom: top + (bottom - top - step * len(lines)) * slack
+    # セルに入りきらない字は、配置によらず上の端から置き、下へはみ出させる（上の罫線に字が重ならないように。上下の既定を中央に
+    # した 2026-12-15 から。家系図の箱のように、2行の字を次の行へはみ出させて置く書き方が、それまでと同じに見える）
+    start = lambda lines, top, bottom: top + max(bottom - top - step * len(lines), 0.0) * slack
     put = lambda lines, left, width, top: _put_lines(lines, align, left, width, top, size, measure, glyph_index_offset)
     paragraphs, slot = _atoms(lead.body, size, measure, images)
     x = x0 + left_pad

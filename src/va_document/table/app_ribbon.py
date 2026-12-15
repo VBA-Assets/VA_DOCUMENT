@@ -70,7 +70,7 @@ class RibbonMixin:
         g.small("傍点", lambda: self.on_wrap("*"))
         g.small("均等割付", self.on_distribute)
         g.small("インデント", self.on_indent)
-        self.align_var, self.valign_var = tk.StringVar(value=marks.LEFT), tk.StringVar(value=marks.TOP)
+        self.align_var, self.valign_var = tk.StringVar(value=marks.LEFT), tk.StringVar(value=marks.MIDDLE)
         self.align_button = self._icon_list(g.body, self.align_var, self.ALIGNS, "左右の配置", 4,
                                             lambda: self.on_align(self.align_var.get()))
         self.valign_button = self._icon_list(g.body, self.valign_var, self.VALIGNS, "上下の配置", 4,
@@ -172,7 +172,7 @@ class RibbonMixin:
 
     # 線の種類 → 見本のアイコン（drawn_icons.py）
     LINE_ICONS = {"細線": "line_thin", "点線": "line_dotted", "太線": "line_thick", "二重線": "line_double"}
-    # 配置の一覧：(名前, セルの字の先頭の記号, アイコン)。既定の左・上の記号は、字には書かない（marks.join_lead）。メニューの値を空にすると、Tk が
+    # 配置の一覧：(名前, セルの字の先頭の記号, アイコン)。既定の左・上下の中央の記号は、字には書かない（marks.join_lead）。メニューの値を空にすると、Tk が
     # 項目の名前を値にするので、空にしない
     ALIGNS = (("左", marks.LEFT, "text_align_left"), ("中央", marks.CENTER, "text_align_center"),
               ("右", marks.RIGHT, "text_align_right"))

@@ -265,12 +265,12 @@ def test_pdf_places_image_under_text(cfg):
 
 
 def test_alignment_moves_picture(cfg):
-    """セルの左右・上下の配置は、図にも効く。既定は左・上（2026-12-13 班長指摘「図の配置が機能しない」）。"""
+    """セルの左右・上下の配置は、図にも効く。既定は左・上下の中央（2026-12-13 班長指摘「図の配置が機能しない」。上下の既定は 2026-12-15 から中央）。"""
     from va_document.table.pdfimages import placements
     s, sh, n = _session_with_image(cfg)
     for size, axis in (((300, 60), 1), ((60, 300), 0)):         # 横長の図は上下に、縦長の図は左右に余る
         s.images[n] = _picture(size, (200, 20, 20))
-        for mark, want in (("", 0), (marks.CENTER + marks.MIDDLE, 0.5), (marks.RIGHT + marks.BOTTOM, 1)):
+        for mark, want in ((marks.TOP, 0), (marks.CENTER, 0.5), (marks.RIGHT + marks.BOTTOM, 1)):
             sh.set_text(2, 1, mark + marks.image_mark(n, 3, 2))
             lay = s.layouts()[0]
             (_, box, _), = placements(lay, s.images)

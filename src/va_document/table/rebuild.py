@@ -367,6 +367,23 @@ def _grid(regions, rows_on):
     return n
 
 
+def _text_row_edges(known, down):
+    """線で決まらない行の上の端を、字の位置から決める（known に足す）。セルの字は、既定で上下の中央に置く（2026-12-15 班長指示。
+    それまでは上）ので、隣り合う行の字の中央の間の幅（いちばん多いもの）を行の高さとみて、字の中央から上へその半分の所とする。
+    隣り合う行がなければ、字の上の端とする（字は上に寄せたとみて、記号 :^: を付ける。PDF の見た目は同じ）。"""
+    centre = {r: (a + b) / 2 for r, (a, b) in down.items()}
+    pitches = Counter(round(centre[r + 1] - centre[r], 1) for r in centre
+                      if r + 1 in centre and r not in known and r + 1 not in known and centre[r + 1] > centre[r])
+    pitch = pitches.most_common(1)[0][0] if pitches else 0.0
+    for r in sorted(down):
+        if r in known:
+            continue
+        top = min(down[r][0], centre[r] - pitch / 2) if pitch else down[r][0]
+        if r - 1 in down:
+            top = max(top, down[r - 1][1])
+        known[r] = max(top, max((v for i, v in known.items() if i < r), default=0.0))
+
+
 def _axes(borders, paths, box, clips, x_sure, y_sure, pad):
     """列と行の境目（mm）。"""
     xs, ys = set(x_sure), set(y_sure)
@@ -395,8 +412,7 @@ def _axes(borders, paths, box, clips, x_sure, y_sure, pad):
     _add_text_edges(known_x, across, box, clips, pad)
     known_x = rising(known_x)
     known_y = solve_edges(ys, down, DEFAULT_ROW_MM)
-    for r in sorted(down):
-        known_y.setdefault(r, down[r][0])
+    _text_row_edges(known_y, down)
     known_y = rising(known_y)
     cols = fill_edges(known_x, max(max_c + 1, max(known_x)), DEFAULT_COL_MM)
     rows = fill_edges(known_y, max(max_r + 1, max(known_y)), DEFAULT_ROW_MM)
@@ -534,10 +550,11 @@ def _align_across(lefts, rights, size, tol):
 
 
 def _align_down(above, below, tol):
-    """字の上のあき・下のあきから、上下の配置の記号を決める。"""
-    if abs(above) < tol:
+    """字の上のあき・下のあきから、上下の配置の記号を決める（既定の中央は ""。上下のあきが同じなら中央とする。セルに入りきらない
+    字は、配置によらず上の端から置くので〔textlayout〕、中央とする）。"""
+    if abs(above - below) < 2 * tol or below < -tol:
         return ""
-    return marks.MIDDLE if abs(above - below) < 2 * tol else marks.BOTTOM if abs(below) < tol else ""
+    return marks.TOP if abs(above) < tol else marks.BOTTOM if abs(below) < tol else ""
 
 
 def _put_images(sheet, pages, read, place, cols, rows, used):

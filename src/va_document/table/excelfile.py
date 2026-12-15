@@ -338,8 +338,8 @@ def _set_cell(sheet, row, col, cell, text, merged_across, report):
         align = marks.RIGHT
     if merged_across:
         align = ""                          # 横に結合したセル：左上のセルの幅では、中央・右にすると位置がずれる
-    # 上下の配置は、決めてあるときだけ取り込む（決めていないセルは、テーブルの既定の上にする。2026-12-13）
-    valign = {"center": marks.MIDDLE, "justify": marks.MIDDLE, "distributed": marks.MIDDLE,
+    # 上下の配置は、決めてあるときだけ取り込む（決めていないセルは、テーブルの既定にする。2026-12-13。既定は、2026-12-15 から中央）
+    valign = {"top": marks.TOP, "center": marks.MIDDLE, "justify": marks.MIDDLE, "distributed": marks.MIDDLE,
               "bottom": marks.BOTTOM}.get(alignment.vertical, "")
     if font.b and "*" not in text:          # 太字の記号は1行の中で閉じる（marks.py）
         text = "\n".join(f"**{line}**" if line else line for line in text.split("\n"))

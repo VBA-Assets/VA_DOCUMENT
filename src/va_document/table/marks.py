@@ -4,7 +4,9 @@
   :=: VA Document の表題の記号。テーブルの表題は、表の外のシートの字（sheet.Sheet.title。配置は文書の種類で決まる）で、
       セルの字の :=: は中央と同じにする
   :-: 中央　　--: 右　　:-- 左（記号のないときと同じ）
-  :|: 上下の中央　　:_: 下　　:^: 上（記号のないときと同じ。左右・上下の既定を「左」「上」としたのは 2026-12-13 班長指示）
+  :^: 上　　:_: 下　　:|: 上下の中央（記号のないときと同じ。左右の既定を「左」としたのは 2026-12-13 班長指示。上下の既定は、
+      同日に「上」としたが、2026-12-15 班長指示で「中央」に改めた〔標準のセルの高さでは、上に寄せると字の置き方が美しくない〕。
+      Ver500 までは、記号のない字を上に置き、中央に :|: を付けていた。今は、中央には付けず、上に :^: を付ける）
   ->2 左インデント（数字が全角の字数）
 字の記号：
   **語** 太字（ゴシック）　*語* 傍点　***語*** 太字と傍点　==語== 蛍光ペン（プレビューだけ。PDF・印刷には出ない）
@@ -32,7 +34,7 @@ _INLINE_RE = re.compile(r"\[([^\[\]\n]+)\]\{(\d{1,2})\}|\*\*\*(.+?)\*\*\*|\*\*(.
 @dataclass
 class Lead:
     align: str = ""       # ALIGN_MARKS のいずれか（なければ ""）
-    valign: str = ""      # 上下の配置（TOP・MIDDLE・BOTTOM。なければ ""＝上）
+    valign: str = ""      # 上下の配置（TOP・MIDDLE・BOTTOM。なければ ""＝中央）
     indent: int = 0       # 左インデント（全角の字数）
     body: str = ""        # 記号の後ろの字
 
@@ -71,9 +73,9 @@ def split_lead(text):
 
 def join_lead(lead, **changes):
     """行頭の記号（Lead。changes の項目は、その値に替える）を付けた字を作る（左右の配置、上下の配置、インデントの順）。既定の左（:-- ）
-    と上（:^: ）は付けない。"""
+    と上下の中央（:|: ）は付けない。"""
     lead = replace(lead, **changes)
-    head = (lead.align if lead.align != LEFT else "") + (lead.valign if lead.valign != TOP else "")
+    head = (lead.align if lead.align != LEFT else "") + (lead.valign if lead.valign != MIDDLE else "")
     if lead.indent:
         head += f"->{lead.indent} "
     return head + lead.body
@@ -196,9 +198,9 @@ def _segments(body):
 
 
 def alignment(text):
-    """セルの字の (左右, 上下) の配置の記号（記号がなければ、既定の LEFT・TOP）。:=: は、セルでは中央と同じ。"""
+    """セルの字の (左右, 上下) の配置の記号（記号がなければ、既定の LEFT・MIDDLE）。:=: は、セルでは中央と同じ。"""
     lead = split_lead(text)
-    return (CENTER if lead.align == TITLE else lead.align or LEFT, lead.valign or TOP)
+    return (CENTER if lead.align == TITLE else lead.align or LEFT, lead.valign or MIDDLE)
 
 
 def slack(text):

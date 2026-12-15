@@ -843,28 +843,32 @@ def test_connector_cross_middle_syntax_and_pdf(cfg, tmp_path):
     assert s2.open_vamd(s.vamd_path, pdf).recovery.exact and s2.tables[0].connectors == [k]
 
 
-# ---------- 左右・上下の配置（2026-12-13 班長指示。既定は左・上） ----------
+# ---------- 左右・上下の配置（2026-12-13 班長指示。既定は左・中央〔上下の既定は 2026-12-15 班長指示で上から中央に改めた〕） ----------
 
 def test_vertical_marks():
-    assert marks.alignment("架空") == marks.alignment(":-- :^: 架空") == (marks.LEFT, marks.TOP)
+    assert marks.alignment("架空") == marks.alignment(":-- :|: 架空") == (marks.LEFT, marks.MIDDLE)
+    assert marks.alignment(":^: 架空") == (marks.LEFT, marks.TOP)
     assert marks.alignment("->1 :_: --: 架空") == (marks.RIGHT, marks.BOTTOM)
-    assert marks.set_align("架空", "valign", marks.MIDDLE) == ":|: 架空"
+    assert marks.set_align("架空", "valign", marks.TOP) == ":^: 架空"
+    assert marks.set_align("架空", "valign", marks.MIDDLE) == "架空"
+    assert marks.set_align(":|: 架空", "valign", marks.BOTTOM) == ":_: 架空"      # Ver500 までの中央の記号
     assert marks.set_align(":-: ->2 **架空**", "valign", marks.BOTTOM) == ":-: :_: ->2 **架空**"
-    assert marks.set_align(":-: :_: ->2 架空", "valign", marks.TOP) == ":-: ->2 架空"
+    assert marks.set_align(":-: :_: ->2 架空", "valign", marks.MIDDLE) == ":-: ->2 架空"
     assert marks.set_align(":-: :_: ->2 架空", "align", marks.LEFT) == ":_: ->2 架空"
-    assert marks.toggle_wrap(":|: 架空", "**") == ":|: **架空**" and marks.plain(":|: 架空") == "架空"
+    assert marks.toggle_wrap(":^: 架空", "**") == ":^: **架空**" and marks.plain(":^: 架空") == "架空"
+    assert marks.slack("架空") == (0.0, 0.5) and marks.slack(":^: 架空") == (0.0, 0.0)
 
 
 def test_vertical_alignment_in_pdf_and_reopen(cfg, tmp_path):
-    """上下の配置は、PDF の字の位置に出て、構文ファイルと PDF から開き直しても残る。既定は上。"""
+    """上下の配置は、PDF の字の位置に出て、構文ファイルと PDF から開き直しても残る。既定は中央。"""
     import pdfplumber
     s = _session_with_names(cfg)
     sh = s.tables[0]
     sh.row_heights[7] = 30
-    words = {0: "うえ", 1: marks.MIDDLE + "なか", 2: marks.BOTTOM + "した", 3: marks.BOTTOM + "架空太郎"}
+    words = {0: marks.TOP + "うえ", 1: "なか", 2: marks.BOTTOM + "した", 3: marks.BOTTOM + "架空太郎"}
     for c, text in words.items():
         sh.set_text(7, c, text)
-    sh.set_text(8, 0, marks.CENTER + marks.MIDDLE)           # 字のないセルの配置（後から打つ字のため）
+    sh.set_text(8, 0, marks.CENTER + marks.TOP)              # 字のないセルの配置（後から打つ字のため）
     s.pseudonymize_sheets()
     pdf = tmp_path / "a.pdf"
     s.save(pdf_path=pdf)
@@ -874,8 +878,8 @@ def test_vertical_alignment_in_pdf_and_reopen(cfg, tmp_path):
     s2 = TableDoc(cfg)
     r = s2.open_vamd(s.vamd_path)
     sheet = s2.tables[0]
-    assert r.recovery.exact and sheet.text(7, 1) == ":|: なか" and sheet.text(7, 3) == ":_: 〔人名Ａ〕"
-    assert marks.alignment(sheet.text(8, 0)) == (marks.CENTER, marks.MIDDLE)
+    assert r.recovery.exact and sheet.text(7, 0) == ":^: うえ" and sheet.text(7, 1) == "なか"
+    assert sheet.text(7, 3) == ":_: 〔人名Ａ〕" and marks.alignment(sheet.text(8, 0)) == (marks.CENTER, marks.TOP)
 
 
 # ---------- 範囲の移動（切り取りと貼り付け。2026-12-13 班長指示） ----------
