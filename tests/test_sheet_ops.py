@@ -361,7 +361,7 @@ def test_text_undo_of_registration_reaches_other_sheets(window, monkeypatch):
     w.session.rename_sheet(1, "甲野太郎の一覧")
     w.show_sheet(0)
     w.text.tag_add("sel", "3.0", "3.4")
-    monkeypatch.setattr(ai_ops, "RegisterDialog", lambda *a, **k: SimpleNamespace(result=("人名", "Ａ")))
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", *a, **k: SimpleNamespace(result=(selected, "人名", "Ａ")))
     w.on_register()
     other = w.session.sheets[1]
     assert table.text(0, 0) == "〔人名Ａ〕の子" and other.name == "〔人名Ａ〕の一覧"
@@ -381,7 +381,7 @@ def test_table_undo_of_edited_entry_reaches_other_sheets(window, monkeypatch):
     _register(w)
     _table_sheet(w, "甲野太郎")
     pane = w.table_pane
-    monkeypatch.setattr(ai_ops, "EditDialog", lambda *a, **k: SimpleNamespace(result=("甲野太朗", "人名", "Ｂ")))
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda *a, **k: SimpleNamespace(result=("甲野太朗", "人名", "Ｂ")))
     w.tree.selection_set("〔人名Ａ〕")
     w.on_edit_entry()
     assert "〔人名Ｂ〕は、争う" in w.session.sheets[0].text and pane.current_sheet.text(0, 0) == "〔人名Ｂ〕"

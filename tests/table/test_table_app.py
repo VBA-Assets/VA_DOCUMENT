@@ -258,7 +258,7 @@ def test_register_and_import_answer(app, monkeypatch, tmp_path):
     s.set_text(0, 0, "架空太郎")
     s.set_text(1, 0, "架空太郎の子")
     app.grid.select(0, 0)
-    monkeypatch.setattr("va_document.ai_ops.RegisterDialog", lambda *a, **k: type("D", (), {"result": ("人名", "Ａ")})())
+    monkeypatch.setattr("va_document.ai_ops.EntryDialog", lambda parent, d, selected="", *a, **k: type("D", (), {"result": (selected, "人名", "Ａ")})())
     app.on_register()
     assert s.text(0, 0) == "〔人名Ａ〕" and s.text(1, 0) == "〔人名Ａ〕の子"
     app.on_undo()
@@ -771,10 +771,10 @@ def test_title_dialog_sets_sheet_title_and_registers(app, monkeypatch):
     from va_document.table import table_ops
 
     class Registered:
-        def __init__(self, parent, word, dictionary):
-            self.result = ("人名", "Ａ")
+        def __init__(self, parent, dictionary, selected="", entry=None, planner=None):
+            self.result = (selected, "人名", "Ａ")
 
-    monkeypatch.setattr("va_document.ai_ops.RegisterDialog", Registered)
+    monkeypatch.setattr("va_document.ai_ops.EntryDialog", Registered)
 
     def dialog(parent, title, text, align, note, register=None):
         assert title == "表題" and align is None
@@ -1048,11 +1048,11 @@ def test_unregister_many_cells(app, monkeypatch):
     seen = []
 
     class Register:
-        def __init__(self, parent, word, dictionary):
-            seen.append(word)
+        def __init__(self, parent, dictionary, selected="", entry=None, planner=None):
+            seen.append(selected)
             self.result = None
 
-    monkeypatch.setattr("va_document.ai_ops.RegisterDialog", Register)
+    monkeypatch.setattr("va_document.ai_ops.EntryDialog", Register)
     count = len(asked)
     app.grid.select(0, 0)
     app.grid.select(3, 0, extend=True)
@@ -1405,12 +1405,12 @@ def test_dialog_words_and_branched_tokens(app, monkeypatch):
         out = [str(w.cget("text"))] if "text" in (w.keys() or ()) else []
         return out + [t for c in w.winfo_children() for t in texts(c)]
     monkeypatch.setattr(common._Dialog, "run", lambda self: (self.update_idletasks(), seen.append("\n".join(texts(self))), self.destroy()))
-    common.RegisterDialog(app, "架空二郎", d)
+    common.EntryDialog(app, d, "架空二郎")
     assert "（枝番の記号 3 個）" in seen[-1] and seen[-1].count("〔人名Ｂ") == 1 and "〔人名Ａ〕（架空一郎）" in seen[-1]
-    common.EditDialog(app, entry, d)
+    common.EntryDialog(app, d, entry=entry)
     assert "表の記号も変わります" in seen[-1] and "テキスト" not in seen[-1]
     common.ChangedOutsideDialog(app.win, True)
     assert "今の表で保存します" in seen[-1] and "変わったセルは右上の青い印" in seen[-1]
     app.win.on_add_sheet(TEXT_SHEET)                        # テキストのシートでは、テキストの言葉
-    common.EditDialog(app.win, entry, d)
+    common.EntryDialog(app.win, d, entry=entry)
     assert "テキストの記号も変わります" in seen[-1]

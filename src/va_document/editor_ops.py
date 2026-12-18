@@ -525,6 +525,32 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         if blank and rows:
             self._caret_to_line_end()
 
+    def on_justify(self):
+        """選んだ行（なければカーソルの行）の配置の記号（［左］［中央］［右］の :-- :-: --: ）を外し、標準の両端揃えに戻す
+        （Word の Ctrl+J。2026-12-18 班長指示）。表題（:=: ）・->N・ヘッダー・フッターの記号は残す。表の行では、カーソルの
+        あるセル（選んでいれば、選んだ範囲にかかるセル）の先頭の配置の記号を外し、区切りの行では列の配置を標準（---）に
+        戻す。付け外しではなく、外すだけ。Ctrl+Z 1回で戻せる。"""
+        marks = (LEFT_MARK, CENTER_MARK, RIGHT_MARK)
+        cells = self._table_cells()
+        columns = [] if cells else self._table_cells(separator=True)
+        first, last = self._line_range()
+        rows = []
+        for n in range(first, last + 1):
+            line = self.text.get(f"{n}.0", f"{n}.end")
+            if _structural_line(line):
+                continue
+            lead = split_lead_marks(move_wraps_after_marks(line))
+            if lead.align in marks:
+                rows.append((n, lead))
+        cells = [c for c in cells if self._cell_content(*c)[3]]
+        with undoable(self.text):
+            for n, s, e in sorted(cells, reverse=True):          # 右・下のセルから（前の位置がずれないように）
+                m = self._cell_content(n, s, e)[3]
+                self.text.delete(f"{n}.{m.start(2)}", f"{n}.{m.end(2)}")
+            self._clear_columns(columns)
+            for n, lead in rows:
+                self._replace_line(n, lead._replace(align="").join())
+
     def on_indent(self):
         """選んだ行（なければカーソルの行）に ->1 を付ける。対象の行がすべて既に ->N なら外す（ほかの
         ボタンと同じく、もう一度押すと解除。字数は、目次と同じくエディターで手で直す。2026-10-24 班長指示）。
@@ -762,13 +788,12 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             self.text.mark_set("insert", index)
             self._schedule_caret()
         self._set_editor_menu_ai(self.ai_shown())
-        state = "normal" if self._sel_range() else "disabled"
-        for label in ("コピー", "選択範囲を仮名化…")[:2 if self.ai_shown() else 1]:
-            self.editor_menu.entryconfigure(label, state=state)
+        # ［仮名化…］は、字を選んでいなくても押せる（空の仮名化の画面を開く。リボンの［仮名化］と同じ。Ver510）
+        self.editor_menu.entryconfigure("コピー", state="normal" if self._sel_range() else "disabled")
         menus.post(self.editor_menu, event.x_root, event.y_root)
         return "break"
 
-    REGISTER_MENU_LABEL = "選択範囲を仮名化…"
+    REGISTER_MENU_LABEL = "仮名化…"   # Ver510 で［選択範囲を仮名化…］から改めた（2026-12-18 班長決定）
 
     def _set_editor_menu_ai(self, shown):
         """右クリックのメニューの［選択範囲を仮名化…］（区切りの線の下）を、［AI 連携］を出しているときだけ置く（2026-11-24

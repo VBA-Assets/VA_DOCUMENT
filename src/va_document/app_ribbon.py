@@ -142,7 +142,7 @@ class RibbonMixin:
         # 仮名化・コピー・貼り付けは一連の操作なので、1つの組にする（2026-10-23 班長指示）。［選択範囲を仮名化］は
         # 大きいボタン、［コピー］［貼り付け］はその右に積む小さいボタンにする（2026-10-24・25 班長指示）
         g = self.ai_ribbon.group("AI 連携")
-        self.register_button = g.large("選択範囲を\n仮名化", lambda: self.dispatch("on_register"))
+        self.register_button = g.large("仮名化", lambda: self.dispatch("on_register"))
         g.small("コピー", self.on_copy_vamd)
         g.small("貼り付け", self.on_import)
         # 組の大きさが決まってから（画面に出たとき・大きさが変わったとき）高さをそろえる。［開く］などを大きくした・

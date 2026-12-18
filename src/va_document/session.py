@@ -20,7 +20,8 @@ from .document import IMAGE_MAX
 from .files import replace_files, stamp
 from .opening import OpeningMixin, OtherFileMissing
 from .pdffile import page_numbers, read_id
-from .pseudonym import Dictionary, NotRegistrable, tokens_in, trim_selection
+from .pseudonym import (CLOSE, OPEN, Dictionary, Entry, NotRegistrable, is_token, normalize_token, replace_standin,
+                        standin_spans, tokens_in, trim_selection)
 from .reopen import rebuild_document
 from .sheets import DocSheet, compose, new_name
 from .table import syntax
@@ -33,6 +34,40 @@ class LoadedEntries:
     plan: object                # pseudonym.MergePlan
     occurrences: int = 0        # 今の文章で、足す語が記号に置き換わる所の数
     unrecovered: int = 0        # 作り直せなかった記号の数（構文ファイルを PDF の後に直していた、など。読み込まない）
+
+
+@dataclass
+class BindPlan:
+    """仮名化の画面の［変更］で、元の語と記号を結ぶ中身（Session.plan_bind。Ver510。2026-12-18 班長決定）。"""
+    word: str                   # 元の語（プレビューと PDF に出す語）
+    kind: str
+    token: str
+    new: bool                   # 仮名リストに新しく入れるか（すでに同じ記号で入っていれば False）
+    standin: str = ""           # 記号に置き換える代わりの字（選んだ字。元の語・記号と同じなら ""）
+    count: int = 0              # すべてのシートの standin の数（standin がなければ、文書にある token の数）
+
+    def describe(self):
+        """［変更］を押すと何が起きるか（画面の下に出す文）。"""
+        if self.standin:
+            shown = self.standin if is_token(self.standin) else f"「{self.standin}」"
+            return (f"すべてのシートの{shown}（{self.count}か所）を {self.token} に置き換え、"
+                    f"プレビューと PDF には「{self.word}」と出します。")
+        if not self.new:
+            return f"「{self.word}」は、すでに {self.token} として仮名化しています。"
+        if self.count:
+            return f"{self.token}（{self.count}か所）を、プレビューと PDF で「{self.word}」と出します。"
+        return f"「{self.word}」を {self.token} として仮名化します。"
+
+    def done(self):
+        """［変更］の後に、状態の欄に出す文。"""
+        if self.standin:
+            shown = self.standin if is_token(self.standin) else f"「{self.standin}」"
+            return f"{shown}（{self.count}か所）を {self.token} に置き換え、元の語を「{self.word}」にしました。"
+        if not self.new:
+            return "変えていません。"
+        if self.count:
+            return f"{self.token} の元の語を「{self.word}」にしました。"
+        return f"「{self.word}」を {self.token} として仮名化しました。"
 
 
 class Session(OpeningMixin):
@@ -471,6 +506,113 @@ class Session(OpeningMixin):
         if old_token != e.token:
             self._replace_token(old_token, e.token)
         return old_word, old_token
+
+    def check_edit(self, token, word, kind, letters):
+        """仮名リストにある語の元の語・記号を変えられるかを確かめる（変えられなければ NotRegistrable）。edit の前に、画面を閉じずに
+        理由を知らせるため。"""
+        e = self.dictionary.find(token)
+        if e is None:
+            raise KeyError(token)
+        word = trim_selection(word)
+        if not word:
+            raise NotRegistrable("元の語を入れてください。")
+        self.dictionary.check_token(kind, letters, keep=e)
+        if word != e.word:
+            if word in self.dictionary.entries:
+                raise NotRegistrable(f"「{word}」は、すでに {self.dictionary.entries[word].token} として仮名化しています。")
+            self.dictionary.check(word)
+
+    # ---------- 元の語と記号を結ぶ（仮名化の画面。Ver510。2026-12-18 班長決定） ----------
+
+    def count_in_sheets(self, func, extra=()):
+        """すべてのシートの字（名前・表題なども）と extra の字について、func(字) の数を足したもの。"""
+        texts = list(extra)
+        for s in self.sheets:
+            texts.append(s.name)
+            texts += [s.text] if s.kind == TEXT_SHEET else [t for _, t in s.table.all_texts()]
+        return sum(func(t) for t in texts if t)
+
+    def unassigned_tokens(self, raw=None):
+        """文書（すべてのシートの名前と中身）にある記号のうち、仮名リストに元の語のないもの（出てくる順。仮名リストに「（未入力）」と
+        出す）。raw は、今のシート（テキスト）のエディターの字（記号入り。シートにはまだ入れていないもの）。"""
+        known = {e.token for e in self.dictionary.entries.values()}
+        bodies = [raw if raw is not None and s is self.sheet and s.kind == TEXT_SHEET else s.body() for s in self.sheets]
+        found = (t for s, body in zip(self.sheets, bodies) for text in (s.name, body) for t in tokens_in(text))
+        return [t for t in dict.fromkeys(found) if t not in known]
+
+    def plan_bind(self, selected, word, kind, letters, extra=()):
+        """選んだ字 selected（なければ ""）について、元の語 word と記号（種別 kind・記号の字 letters）を結ぶ BindPlan を作る。結べなければ
+        NotRegistrable（理由はメッセージ）。文書は変えない。extra は、まだシートに入っていない字（表題などの画面の欄）。
+
+        ・選んだ字と元の語が同じ：今と同じ仮名化（選んだ字を仮名リストに入れる）。
+        ・選んだ字が記号で、結ぶ記号と同じ：その記号に元の語を入れる（AI が記号で書いた文章）。
+        ・それ以外：選んだ字を代わりの字として、すべてのシートで記号に置き換え、仮名リストには元の語だけを入れる。"""
+        d = self.dictionary
+        word, selected = trim_selection(word), trim_selection(selected or "")
+        if not word:
+            raise NotRegistrable("元の語を入れてください。")
+        mine = d.entries.get(word)
+        if mine is not None:
+            token = d.check_token(kind, letters, keep=mine)
+            if token != mine.token:
+                raise NotRegistrable(f"「{word}」は、すでに {mine.token} として仮名化しています。")
+        else:
+            try:
+                d.check(word)
+            except NotRegistrable as e:
+                if word == selected:
+                    raise NotRegistrable(f"{e}\n実名の代わりに書かれた字なら、元の語に実名を入れてください。") from None
+                raise NotRegistrable(str(e).replace("選んだ文字列", "元の語")) from None
+            token = d.check_token(kind, letters)
+        plan = BindPlan(word, kind, token, mine is None)
+        sel_token = normalize_token(selected) if is_token(selected) else ""
+        if selected and selected != word and sel_token != token:
+            if not sel_token:
+                if any(ord(c) < 32 for c in selected):
+                    raise NotRegistrable("改行・タブを含む範囲は、置き換えられません。")
+                if OPEN in selected or CLOSE in selected:
+                    raise NotRegistrable("記号の一部を含む範囲は、置き換えられません。記号だけか、記号を含まない字を選んでください。")
+            plan.standin = selected
+            plan.count = self.count_in_sheets(lambda t: len(standin_spans(t, selected)), extra)
+            if not plan.count:
+                raise NotRegistrable(f"「{selected}」を置き換える所がありません（英字・数字は、前後が英字・数字でない所だけを"
+                                     "置き換えます）。")
+        elif plan.new:
+            plan.count = self.count_in_sheets(lambda t: len(standin_spans(t, token)), extra)
+        return plan
+
+    def bind(self, plan, skip=None):
+        """BindPlan のとおり、代わりの字を記号に置き換え（シート skip の中身は除く。テキストのエディターで置き換えるため）、元の語を
+        仮名リストに入れる。文書にある元の語を記号にするのは、呼ぶ側（pseudonymize_sheets・エディター）。"""
+        if plan.standin:
+            for s in self.sheets:
+                if s is skip:
+                    s.name = replace_standin(s.name, plan.standin, plan.token)
+                else:
+                    s.map_texts(lambda t: replace_standin(t, plan.standin, plan.token) if t else t)
+        if plan.new:
+            self.dictionary.entries[plan.word] = Entry(plan.word, plan.kind, plan.token)
+            self.dictionary.note_used(plan.token)
+            self.dictionary.released.pop(plan.token, None)
+            self.released.pop(plan.word, None)      # 前に解除した語を、改めて仮名化した
+
+    def capture_sheets(self):
+        """すべてのシートの字の写し（名前と、今のシート以外の中身）。仮名化の画面の［変更］を Ctrl+Z で戻すとき、ほかのシートの
+        置き換えも戻すため（今のシートの中身は、エディター・表の Ctrl+Z の記録で戻る）。"""
+        return [(s, s.name, None if s is self.sheet else (s.text, copy.deepcopy(s.table))) for s in self.sheets]
+
+    def put_back_sheets(self, captured):
+        """capture_sheets の写しに戻す（もうないシートは飛ばす）。"""
+        for s, name, body in captured:
+            if s not in self.sheets:
+                continue
+            s.name = name
+            if body is not None:
+                s.text, table = body
+                if table is not None and s.table is not None:
+                    s.table.__dict__.update(copy.deepcopy(table).__dict__)    # 表の写しを持つ所があるので、同じものの中身を戻す
+                else:
+                    s.table = copy.deepcopy(table)
 
     def released_in(self, text=None):
         """仮名化を解除した語・変える前の元の語のうち、構文ファイル（記号に置き換えた文書。シートの名前も）に実名のまま残るもの

@@ -5,8 +5,8 @@
 """
 from tkinter import TclError, messagebox
 
-from ..ai_ops import ask_token, source_notes, warn_taken_in
-from ..pseudonym import TOKEN_RE, NotRegistrable, tokens_in, trim_selection
+from ..ai_ops import HOW_TO_ASSIGN, UNREGISTER, entry_form, source_notes, warn_taken_in
+from ..pseudonym import TOKEN_RE, NotRegistrable, is_token, replace_standin, token_at, tokens_in, trim_selection
 from . import APP_NAME, marks
 from .cells import address
 from .dialogs import RegisterManyDialog
@@ -23,47 +23,66 @@ class AiMixin:
             try:
                 return ed.get("sel.first", "sel.last")
             except TclError:
-                return marks.plain(self.grid.editor_text())
+                pass
+            # 字を選んでいなくても、カーソルが記号の上にあれば、その記号を選ぶ（テキストと同じ。2026-12-18 班長指示）
+            line, col = map(int, ed.index("insert").split("."))
+            span = token_at(ed.get(f"{line}.0", f"{line}.end"), col)
+            if span is not None:
+                ed.tag_add("sel", f"{line}.{span[0]}", f"{line}.{span[1]}")
+                return ed.get(f"{line}.{span[0]}", f"{line}.{span[1]}")
+            return marks.plain(self.grid.editor_text())
         return marks.plain(self.current_sheet.text(*self.grid.cursor))
 
     def on_register(self):
-        """［選択範囲を仮名化…］。選んだセル（字のあるもの）のすべてが仮名化されていれば、解除する。そうでなく複数のセルを
-        選んでいれば、選んだセルの字のすべてを仮名化する（どちらも 2026-11-29 班長指示）。"""
+        """［選択範囲を仮名化…］。複数のセルを選んでいれば、選んだセル（字のあるもの）のすべてが仮名化されていれば解除し、そう
+        でなければ選んだセルの字のすべてを仮名化する（どちらも 2026-11-29 班長指示）。セルを1つ選んだとき・セルの入力欄で字を
+        選んだときは、テキストと同じ仮名化の画面を開く（Ver510。2026-12-18 班長決定）。ただし、記号とほかの字の混じったセルを
+        1つ選んだときは、これまでどおり、そのセルの記号の解除を尋ねる。"""
         g = self.grid
         if g.editor is None:
+            if len(g.selected_cells()) > 1:
+                tokens = self._cell_tokens()
+                if tokens:
+                    self._unregister_cells(tokens)
+                else:
+                    self._register_cells()
+                return
             tokens = self._cell_tokens()
-            if tokens:
+            if tokens and not is_token(self._selected_word()):
                 self._unregister_cells(tokens)
                 return
-            if len(g.selected_cells()) > 1:
-                self._register_cells()
-                return
-        word = trim_selection(self._selected_word())
-        if not word:
-            messagebox.showinfo(APP_NAME, "仮名化する語のセルを選ぶか、セルの入力欄で語を選んでから押してください。", parent=self)
-            return
-        d = self.session.dictionary
-        found = d.find(word)
-        if found is not None:
-            if messagebox.askyesno(APP_NAME, f"「{found.word}」は {found.token} として仮名化しています。仮名化を解除しますか？",
-                                   parent=self):
-                self._unregister(found.token)
-            return
-        chosen = ask_token(self, word, d)
-        if chosen is None:
-            return
-        editing = self.grid.editor is not None
-        text = self.grid.editor_text() if editing else None
-        cell = self.grid.cursor
-        if editing:
-            self.grid.cancel_edit()
-        self.begin_change()
-        if editing:
+        selected = trim_selection(self._selected_word())
+        begun = g.editor is not None
+        if begun:
+            # 入力中の字は、表に入れてから画面を開く（置き換える所の数に入るように。Ctrl+Z 1回で、入力と仮名化を一緒に戻す）
+            text, cell = g.editor_text(), g.cursor
+            g.cancel_edit()
+            self.begin_change(others=True)
             self.current_sheet.set_text(*cell, text)
-        token = d.register(word, *chosen)
-        self.session.pseudonymize_sheets()        # 表の同じ語を、すべて記号に置き換える
+        entry = self.session.dictionary.find(selected) if selected else None
+        result, plan = entry_form(self, self.session, selected, entry)
+        if plan is not None:
+            self.apply_bind(plan, begun=begun)
+            return
+        if begun:
+            self.changed()                        # 入れた字だけを残す（字が変わっていなければ、Ctrl+Z の記録から外す）
+            if self._undo and self._undo[-1][0].cells == self.current_sheet.cells:
+                self.drop_change()
+        if result == UNREGISTER:
+            self._unregister(entry.token)
+        elif result is not None:
+            self.win._apply_edit(entry, result)
+
+    def apply_bind(self, plan, begun=False):
+        """仮名化の画面の［変更］（仮名リストにない語・記号。テーブル）。代わりの字・記号を、すべてのシートで置き換え、元の語を
+        仮名リストに入れる。Ctrl+Z 1回で、置き換えと仮名リスト・ほかのシートを一緒に戻す。begun なら、Ctrl+Z の記録は始めてある。"""
+        self.grid.commit_edit()
+        if not begun:
+            self.begin_change(others=True)
+        self.session.bind(plan)
+        self.session.pseudonymize_sheets()        # 表の元の語を、すべて記号に置き換える
         self.win._refresh_dictionary()
-        self.changed(f"「{word}」を {token} として仮名化しました。")
+        self.changed(plan.done())
 
     def _cell_words(self):
         """選んだセルの字（記号を除いたもの）のうち、仮名化する語（同じ字は1つ）と、仮名化しないセルの理由ごとの番地。"""
@@ -98,15 +117,20 @@ class AiMixin:
             messagebox.showinfo(APP_NAME, "選んだセルに、仮名化する字がありません。" + note, parent=self)
             return
         d = self.session.dictionary
-        chosen = ask_token(self, words[0], d) if len(words) == 1 else RegisterManyDialog(self, words, d).result
+        if len(words) == 1:                       # 字が1種類なら、セルを1つ選んだときと同じ仮名化の画面（Ver510）
+            result, plan = entry_form(self, self.session, words[0])
+            if plan is None:
+                return
+            self.apply_bind(plan)
+            if note:
+                messagebox.showinfo(APP_NAME, plan.done() + note, parent=self)
+            return
+        chosen = RegisterManyDialog(self, words, d).result
         if chosen is None:
             return
         self.begin_change()
-        if len(words) == 1:
-            message = f"「{words[0]}」を {d.register(words[0], *chosen)} として仮名化しました。"
-        else:
-            d.register_branched(words, *chosen)
-            message = f"{len(words)} 種類の字を、乱数の枝番を付けた記号で仮名化しました。"
+        d.register_branched(words, *chosen)
+        message = f"{len(words)} 種類の字を、乱数の枝番を付けた記号で仮名化しました。"
         self.session.pseudonymize_sheets()        # 表の同じ語を、すべて記号に置き換える
         self.win._refresh_dictionary()
         self.changed(message)
@@ -173,15 +197,13 @@ class AiMixin:
             return None
         d = self.session.dictionary
         if d.find(word) is None:
-            chosen = ask_token(dialog, word, d)
-            if chosen is None:
+            result, plan = entry_form(dialog, self.session, word, extra=[text])
+            if plan is None:
                 return None
-            self.begin_change()
-            token = d.register(word, *chosen)
-            self.session.pseudonymize_sheets()    # 表・表題・ヘッダー・フッターの同じ語を、すべて記号に置き換える
-            self.win._refresh_dictionary()
-            self.changed(f"「{word}」を {token} として仮名化しました。")
-        return d.pseudonymize(text)
+            self.apply_bind(plan)                 # 表・表題・ヘッダー・フッターの同じ語を、すべて記号に置き換える
+            if plan.standin:
+                text = replace_standin(text, plan.standin, plan.token)
+        return self.session.dictionary.pseudonymize(text)
 
     def _unregister(self, token):
         self.grid.commit_edit()
@@ -204,7 +226,7 @@ class AiMixin:
         self.win._refresh_dictionary()
         problems = []
         if r.unknown_tokens:
-            problems.append("仮名化する語の一覧にない記号（記号のまま入れました）：" + "、".join(r.unknown_tokens))
+            problems.append("仮名化する語の一覧にない記号（記号のまま入れました）：" + "、".join(r.unknown_tokens) + "\n" + HOW_TO_ASSIGN)
         if r.lost_tokens:
             problems.append("前の表にあって、なくなった記号：" + "、".join(r.lost_tokens))
         if r.lost_marks:

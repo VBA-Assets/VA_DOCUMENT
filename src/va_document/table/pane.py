@@ -166,7 +166,7 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
             m.add_checkbutton(label=f"この{'行' if axis == 'row' else '列'}を各ページの見出しにする",
                               variable=self.title_vars[axis], command=lambda a=axis: self.on_title_lines(a))
         m.add_separator()
-        m.add_command(label="選択範囲を仮名化…", command=self.on_register)
+        m.add_command(label="仮名化…", command=self.on_register)
         m.add_command(label="選択範囲の仮名化を解除…", command=self.on_unregister_cells)
         return m
 
@@ -174,7 +174,7 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
         for axis, var in self.title_vars.items():
             var.set(self.is_title_lines(axis))
         menu = self.cell_menus[where]
-        menu.entryconfigure("選択範囲を仮名化…", state="normal" if self.ai_shown() else "disabled")
+        menu.entryconfigure("仮名化…", state="normal" if self.ai_shown() else "disabled")
         menu.entryconfigure("選択範囲の仮名化を解除…", state="normal" if self.selected_tokens() else "disabled")
         menu.entryconfigure("図を削除", state="normal" if self.selected_images() else "disabled")
         menus.post(menu, x, y)

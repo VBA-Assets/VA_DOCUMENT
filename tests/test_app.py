@@ -102,7 +102,7 @@ def test_editor_is_always_pseudonymized(window, monkeypatch):
     # 選んだ語を仮名化すると、エディターの同じ語がすべて記号になる
     window._load_text(TEXT + "乙山花子と乙山花子。\n")
     window.text.tag_add("sel", "5.0", "5.4")
-    monkeypatch.setattr(ai_ops, "RegisterDialog", lambda parent, word, d: type("D", (), {"result": ("人名", "b")})())
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: type("D", (), {"result": (selected, "人名", "b")})())
     window.on_register()
     assert window.raw_text().endswith("〔人名Ｂ〕と〔人名Ｂ〕。\n")
     assert window.real_text().endswith("乙山花子と乙山花子。\n")
@@ -110,9 +110,12 @@ def test_editor_is_always_pseudonymized(window, monkeypatch):
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     window._unregister("〔人名Ｂ〕")
     assert window.raw_text().endswith("乙山花子と乙山花子。\n")
-    # エディターの記号を選んで［選択範囲を仮名化］を押しても、解除できる
+    # エディターの記号を選んで［選択範囲を仮名化］を押すと、仮名リストのダブルクリックと同じ画面が開き、［解除］で解除できる（Ver510）
+    from va_document.dialogs import UNREGISTER
     window.text.tag_remove("sel", "1.0", "end")
     window.text.tag_add("sel", "1.3", "1.8")              # 「〔人名Ａ〕」
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: type(
+        "D", (), {"result": UNREGISTER if entry is not None and entry.token == "〔人名Ａ〕" else None})())
     window.on_register()
     assert "〔人名Ａ〕" not in window.raw_text() and window.raw_text().startswith("原告　甲野太郎")
 
@@ -120,7 +123,7 @@ def test_editor_is_always_pseudonymized(window, monkeypatch):
 def _register_in_editor(window, monkeypatch, start, end, letters="b"):
     window.text.tag_remove("sel", "1.0", "end")
     window.text.tag_add("sel", start, end)
-    monkeypatch.setattr(ai_ops, "RegisterDialog", lambda parent, word, d: type("D", (), {"result": ("人名", letters)})())
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: type("D", (), {"result": (selected, "人名", letters)})())
     window.on_register()
 
 
@@ -192,7 +195,7 @@ def test_undo_after_edit_entry_keeps_dictionary(window, monkeypatch):
     window._load_text(TEXT + "乙山花子と乙山花子。\n")
     _register_in_editor(window, monkeypatch, "5.0", "5.4")
     window.tree.selection_set("〔人名Ｂ〕")
-    monkeypatch.setattr(ai_ops, "EditDialog", lambda parent, e, d: type("D", (), {"result": ("乙山花子", "人名", "c")})())
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: type("D", (), {"result": ("乙山花子", "人名", "c")})())
     window.on_edit_entry()
     assert "〔人名Ｃ〕と〔人名Ｃ〕" in window.raw_text()
     assert not window._undo_steps
@@ -645,7 +648,7 @@ def test_ribbon_groups_and_reflow(window):
     rb.reflow(full + 10)
     assert len(rb._layout) == 1 and not rb.expanded
     assert str(window.register_button.cget("compound")) == "top"
-    assert str(window.register_button.cget("text")) == "選択範囲を\n仮名化"     # 大きいボタンは2行
+    assert str(window.register_button.cget("text")) == "仮名化"     # Ver510 で［選択範囲を仮名化］（2行）から改めた
     rb.reflow(full - 10)
     assert len(rb._layout) == 2 and len(rb._layout[1]) == 1                  # 入らない最後の組だけを次の段に
     rb.reflow(400)
@@ -1042,6 +1045,31 @@ def _focus_editor(window):
     assert window.focus_get() is window.text, "エディターがキーボードの焦点を得られなかった（ほかの画面を操作中など）"
 
 
+def test_ctrl_j_justifies(window):
+    """Ctrl+J（Word の両端揃え）：選んだ行の［左］［中央］［右］の記号を外す。表題・->N・ヘッダーの記号は残す。表では、セルの
+    配置の記号と、区切りの行の列の配置（:---:）を外す。Ctrl+Z 1回で戻る（2026-12-18 班長指示）。"""
+    w = window
+    _focus_editor(w)
+    w._load_text(":=: 表題\n:-: 中央の行\n[HEADER] --: ->2 右の行\n:-- 左の行\n本文\n| 甲 | 乙 |\n| :---: | ---:{8} |\n| :-: 丙 | --: 丁 |\n")
+    before = w.raw_text()
+    w.text.tag_add("sel", "1.0", "5.end")
+    w.text.event_generate("<Control-Key-j>")
+    assert _lines(w, 1, 5) == [":=: 表題", "中央の行", "[HEADER] ->2 右の行", "左の行", "本文"]
+    w.text.tag_remove("sel", "1.0", "end")
+    w.text.mark_set("insert", "8.3")
+    w.text.tag_add("sel", "8.0", "8.end")
+    w.text.event_generate("<Control-Key-j>")
+    assert w._line(8) == "| 丙 | 丁 |"
+    w.text.tag_remove("sel", "1.0", "end")
+    w.text.tag_add("sel", "7.0", "7.end")
+    w.text.event_generate("<Control-Key-j>")
+    assert w._line(7) == "| --- | ---{8} |"
+    w.text.event_generate("<Control-z>")
+    w.text.event_generate("<Control-z>")
+    w.text.event_generate("<Control-z>")
+    assert w.raw_text() == before
+
+
 def test_word_shortcuts(window, monkeypatch):
     """Word と同じショートカットキー（Ctrl+E・Ctrl+R・Ctrl+Enter）と、Tk のもとのキーを外したこと。"""
     _focus_editor(window)
@@ -1230,13 +1258,13 @@ def test_buttons_have_icons(window):
         # メインの画面のボタンだけ（検索と置換などの別の画面〔Toplevel〕は見ない）
         return _widgets(w, ttk.Button, skip_toplevel=True)
     found = {str(b.cget("text")).replace("\n", ""): b for b in buttons(window)}
-    for text in ("開く", "保存", "印刷", "閉じる", "選択範囲を仮名化", "コピー", "貼り付け", "表題", "中央", "右", "インデント", "太字", "均等割付",
+    for text in ("開く", "保存", "印刷", "閉じる", "仮名化", "コピー", "貼り付け", "表題", "中央", "右", "インデント", "太字", "均等割付",
                  "見出し", "箇条書き", "段落番号", "改ページ", "ヘッダー", "検索", "置換", "蛍光ペン", "パスをコピー",
                  "フォルダーを開く"):
         assert found[text].cget("image"), text
         # リボンの大きいボタン（［選択範囲を仮名化］と、幅があるときの［開く］［保存］［見出し］）はアイコンの下に字、
         # ほかはアイコンの右に字
-        large = text == "選択範囲を仮名化" or (window.ribbon.expanded and text in ("開く", "保存", "見出し"))
+        large = text == "仮名化" or (window.ribbon.expanded and text in ("開く", "保存", "見出し"))
         assert str(found[text].cget("compound")) == ("top" if large else "left"), text
     # アイコンだけのボタンはない（ページ送り・表示倍率のボタンは、2026-10-30 になくした）
     assert not [b for b in buttons(window) if not str(b.cget("text")) and b.cget("image")]
@@ -2784,7 +2812,7 @@ def test_edit_entry_and_released_check(window, tmp_path, monkeypatch):
     # 元の語を変える：記号はそのまま、文章の中の記号がすべて新しい語になる。新しい語を打ってあれば記号にする
     window.text.insert("end", "丙川次郎の陳述書。\n")
     window.tree.selection_set("〔人名Ａ〕")
-    monkeypatch.setattr(ai_ops, "EditDialog", lambda parent, e, d: SimpleNamespace(result=("丙川次郎", "人名", "Ａ")))
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: SimpleNamespace(result=("丙川次郎", "人名", "Ａ")))
     window.on_edit_entry()
     assert window.raw_text() == PSEUDO + "〔人名Ａ〕の陳述書。\n"
     assert window.real_text() == TEXT.replace("甲野太郎", "丙川次郎") + "丙川次郎の陳述書。\n"
@@ -2805,7 +2833,7 @@ def test_edit_entry_and_released_check(window, tmp_path, monkeypatch):
     window.text.insert("end", "追記。\n")
     assert window.on_save() and len(asked) == n
     # 記号を変える：エディターの記号も変わる。前の記号は、ほかの語に使い直さない
-    monkeypatch.setattr(ai_ops, "EditDialog", lambda parent, e, d: SimpleNamespace(result=("丙川次郎", "人名", "x")))
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: SimpleNamespace(result=("丙川次郎", "人名", "x")))
     window.tree.selection_set("〔人名Ａ〕")
     window.on_edit_entry()
     assert "〔人名Ａ〕" not in window.raw_text() and "〔人名Ｘ〕の陳述書。" in window.raw_text()
@@ -2817,7 +2845,7 @@ def test_register_dialog_requires_letters(window, monkeypatch):
     """仮名化の画面：記号の字は自動で入れず、利用者が必ず打つ（英字・数字・漢字など。2026-10-25 班長決定・班長指示）。
     今ほかの語に使っている記号・空・使えない字なら、理由を知らせて画面を閉じない。解除した記号を別の語に付けるときは
     確かめる。この文書で使っている記号・解除した記号を示す。"""
-    from va_document.dialogs import EditDialog, RegisterDialog
+    from va_document.dialogs import EntryDialog
     d = window.session.dictionary                     # 甲野太郎＝〔人名Ａ〕
     d.register("丙川次郎", "人名", "B")
     d.unregister("丙川次郎")
@@ -2826,7 +2854,7 @@ def test_register_dialog_requires_letters(window, monkeypatch):
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a[1]) or next(answers))
 
     def run():
-        dlg = [c for c in window.winfo_children() if isinstance(c, RegisterDialog)][-1]
+        dlg = [c for c in window.winfo_children() if isinstance(c, EntryDialog)][-1]
         assert dlg.letters.get() == ""
         seen["used"] = str(dlg.used_label.cget("text"))
         dlg.ok()                                       # 空のまま
@@ -2842,29 +2870,29 @@ def test_register_dialog_requires_letters(window, monkeypatch):
         dlg.letters.set("b")
         dlg.ok()                                       # 解除した記号：確かめて［はい］
     window.after(200, run)
-    assert RegisterDialog(window, "丁野四郎", d).result == ("人名", "b")
+    assert ai_ops.entry_form(window, window.session, "丁野四郎")[0] == ("丁野四郎", "人名", "b")
     assert "〔人名Ａ〕（甲野太郎）" in seen["used"] and "〔人名Ｂ〕（丙川次郎）" in seen["used"]
     assert seen["preview"] == "記号：〔人名相手方１〕" and seen["after_no"]
     assert len(errors) == 3 and "入れて" in errors[0] and "使っています" in errors[1] and "数字だけ" in errors[2]
     assert len(asked) == 2 and "「丙川次郎」に使った記号" in asked[0]
 
     def run_edit():
-        dlg = [c for c in window.winfo_children() if isinstance(c, EditDialog)][-1]
+        dlg = [c for c in window.winfo_children() if isinstance(c, EntryDialog)][-1]
         assert dlg.letters.get() == "Ａ" and dlg.word.get() == "甲野太郎"
         assert "〔人名Ａ〕" not in str(dlg.used_label.cget("text"))      # 自分の記号は「使えない」に出さない
         dlg.word.set("甲野太朗")
         dlg.ok()
     window.after(200, run_edit)
-    assert EditDialog(window, d.find("〔人名Ａ〕"), d).result == ("甲野太朗", "人名", "Ａ")
+    assert ai_ops.entry_form(window, window.session, "", d.find("〔人名Ａ〕"))[0] == ("甲野太朗", "人名", "Ａ")
     assert len(asked) == 2                              # 自分の記号のままなら確かめない
     d.register("山田太郎", "人名", "yt")
 
     def run_edit2():
-        dlg = [c for c in window.winfo_children() if isinstance(c, EditDialog)][-1]
+        dlg = [c for c in window.winfo_children() if isinstance(c, EntryDialog)][-1]
         seen["edit"] = dlg.letters.get()
         dlg.cancel()
     window.after(200, run_edit2)
-    assert EditDialog(window, d.find("〔人名ＹＴ〕"), d).result is None
+    assert ai_ops.entry_form(window, window.session, "", d.find("〔人名ＹＴ〕"))[0] is None
     assert seen["edit"] == "ＹＴ"                       # 2字以上の記号も、その字を入れて開く
 
 
@@ -2872,7 +2900,7 @@ def test_edit_dialog_unregisters(window, monkeypatch):
     """一覧の横に［解除］［変更］のボタンを置かず、題の右に「（ダブルクリックで編集）」と書く。行のダブルクリックで開く
     変更の画面の［解除］で、確かめてから仮名化を解除する（2026-10-27 班長指示）。"""
     from tkinter import ttk
-    from va_document.dialogs import UNREGISTER, EditDialog
+    from va_document.dialogs import UNREGISTER, EntryDialog
 
     assert "（ダブルクリックで編集）" in {str(c.cget("text")) for c in _widgets(window, ttk.Label)}
     d = window.session.dictionary                     # 甲野太郎＝〔人名Ａ〕
@@ -2881,16 +2909,16 @@ def test_edit_dialog_unregisters(window, monkeypatch):
     seen = {}
 
     def run():
-        dlg = [c for c in window.winfo_children() if isinstance(c, EditDialog)][-1]
+        dlg = [c for c in window.winfo_children() if isinstance(c, EntryDialog)][-1]
         dlg.unregister()                               # ［いいえ］：画面に戻る
         seen["after_no"] = dlg.winfo_exists()
         dlg.unregister()                               # ［はい］
     window.after(200, run)
-    assert EditDialog(window, d.find("〔人名Ａ〕"), d).result == UNREGISTER
+    assert ai_ops.entry_form(window, window.session, "", d.find("〔人名Ａ〕"))[0] == UNREGISTER
     assert seen["after_no"] and len(asked) == 2 and "「甲野太郎」（〔人名Ａ〕）の仮名化を解除しますか" in asked[0]
     # 一覧の行から開いて解除すると、エディターの記号が元の語に戻り、一覧から消える
     from types import SimpleNamespace
-    monkeypatch.setattr(ai_ops, "EditDialog", lambda parent, e, dic: SimpleNamespace(result=UNREGISTER))
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: SimpleNamespace(result=UNREGISTER))
     window.tree.selection_set("〔人名Ａ〕")
     window.on_edit_entry()
     assert "〔人名Ａ〕" not in window.raw_text() and window.raw_text() == window.real_text() == TEXT
@@ -3169,13 +3197,13 @@ def test_paste_excel_table(window, monkeypatch):
 
 
 def test_editor_context_menu(window, monkeypatch):
-    """右クリックのメニュー：［コピー］［貼り付け］［選択範囲を仮名化…］。範囲の外で押すと選択を外してカーソルを動かし、
-    中で押すと選択はそのまま。選んでいなければ［コピー］［選択範囲を仮名化…］は押せない。［貼り付け］は Ctrl+V と同じく、
-    仮名化した語を記号にして貼る。［選択範囲を仮名化…］はリボンの［選択範囲を仮名化］と同じ働き。"""
+    """右クリックのメニュー：［コピー］［貼り付け］［仮名化…］。範囲の外で押すと選択を外してカーソルを動かし、
+    中で押すと選択はそのまま。選んでいなければ［コピー］は押せない（［仮名化…］は押せ、空の仮名化の画面を開く。Ver510）。
+    ［貼り付け］は Ctrl+V と同じく、仮名化した語を記号にして貼る。［仮名化…］はリボンの［仮名化］と同じ働き。"""
     from types import SimpleNamespace
     menu = window.editor_menu
     assert [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"] == [
-        "コピー", "貼り付け", "選択範囲を仮名化…"]
+        "コピー", "貼り付け", "仮名化…"]
     assert window.text.bind("<Button-3>")
     posted = []
     monkeypatch.setattr(menu, "tk_popup", lambda x, y: posted.append((x, y)))
@@ -3191,7 +3219,7 @@ def test_editor_context_menu(window, monkeypatch):
     assert posted == [(100, 200)]
     assert window._sel_range() == ("4.0", "4.3")
     assert menu.entrycget(0, "state") == "normal"
-    assert menu.entrycget("選択範囲を仮名化…", "state") == "normal"
+    assert menu.entrycget("仮名化…", "state") == "normal"
     sent = []
     real_generate = window.text.event_generate
     monkeypatch.setattr(window.text, "event_generate", lambda seq: sent.append(seq))   # 班長のクリップボードに書かない
@@ -3205,7 +3233,7 @@ def test_editor_context_menu(window, monkeypatch):
     assert window._sel_range() is None
     assert window.text.index("insert") == "2.1"
     assert menu.entrycget(0, "state") == "disabled"
-    assert menu.entrycget("選択範囲を仮名化…", "state") == "disabled"
+    assert menu.entrycget("仮名化…", "state") == "normal"
 
     # ［貼り付け］は Ctrl+V と同じ働き（仮名化した語を記号に置き換える）
     monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎")
@@ -3216,11 +3244,11 @@ def test_editor_context_menu(window, monkeypatch):
 
     # ［選択範囲を仮名化…］は、リボンの［選択範囲を仮名化］と同じく、記号の英字を選ぶ画面を開いて仮名化する。
     # Ctrl+Z 1回で、一覧の語ごと戻る
-    monkeypatch.setattr(ai_ops, "RegisterDialog", lambda parent, word, d: type("D", (), {"result": ("人名", "b")})())
+    monkeypatch.setattr(ai_ops, "EntryDialog", lambda parent, d, selected="", entry=None, planner=None: type("D", (), {"result": (selected, "人名", "b")})())
     window.text.tag_add("sel", "4.6", "4.8")        # 「主張」
     at["index"] = "4.7"
     window.on_editor_menu(click)
-    menu.invoke("選択範囲を仮名化…")
+    menu.invoke("仮名化…")
     assert window._line(4) == "〔人名Ａ〕の〔人名Ｂ〕は争う。"
     assert window.session.dictionary.find("主張") is not None
     window.on_undo()
@@ -3816,7 +3844,7 @@ def test_ai_area_toggle(window, monkeypatch):
         window.on_toggle_ai()
         window.update()
         assert not window.ai_shown() and not window._ai_box.winfo_ismapped()
-        assert not window._dictionary_frame.winfo_ismapped() and "選択範囲を仮名化…" not in menu_labels()
+        assert not window._dictionary_frame.winfo_ismapped() and "仮名化…" not in menu_labels()
         assert not window.cfg.ai_visible and not config.load().ai_visible
         assert window.ribbon._min_height == max(g.winfo_reqheight() for g in window.ribbon.groups)
         assert "AI 連携 いいえ" in window.diagnostic_text()
@@ -3827,7 +3855,7 @@ def test_ai_area_toggle(window, monkeypatch):
         window.update()
         assert window.ai_shown() and window._ai_box.winfo_ismapped() and window._dictionary_frame.winfo_ismapped()
         assert window.ai_var.get() and str(window.ai_check.cget("state")) == "disabled"
-        assert "選択範囲を仮名化…" in menu_labels() and not window.cfg.ai_visible
+        assert "仮名化…" in menu_labels() and not window.cfg.ai_visible
         # 一覧の位置は、エディターの下（状態の欄の上）のまま
         assert window._dictionary_frame.winfo_rooty() > window._editor_frame.winfo_rooty()
         assert window.status.winfo_rooty() > window._dictionary_frame.winfo_rooty()

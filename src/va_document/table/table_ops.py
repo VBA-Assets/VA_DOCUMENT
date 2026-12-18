@@ -22,15 +22,18 @@ class TableMixin:
     # 元に戻す・やり直す（今のシートの表と、仮名化した語を、まとめて戻す。記録はシートごと。pane.TablePane.show）
     # ======================================================================
 
-    def _snapshot(self):
-        """今のシートの表・仮名化した語・選んでいる所の写し。"""
+    def _snapshot(self, others=False):
+        """今のシートの表・仮名化した語・選んでいる所の写し。others なら、ほかのシートの字の写しも足す（session.capture_sheets。
+        仮名化の画面の［変更］で、ほかのシートの代わりの字も置き換えるため。Ver510）。"""
         g = self.grid
-        return copy.deepcopy(self.current_sheet), copy.deepcopy(self.session.dictionary), (g.anchor, g.cursor)
+        snap = copy.deepcopy(self.current_sheet), copy.deepcopy(self.session.dictionary), (g.anchor, g.cursor)
+        return snap + (self.session.capture_sheets(),) if others else snap
 
-    def begin_change(self):
-        """表を変える前に呼ぶ（今の形を Ctrl+Z の記録に入れる）。切り取って貼り付けていない範囲は、やめる（Excel と同じ）。"""
+    def begin_change(self, others=False):
+        """表を変える前に呼ぶ（今の形を Ctrl+Z の記録に入れる）。切り取って貼り付けていない範囲は、やめる（Excel と同じ）。
+        others は _snapshot と同じ。"""
         self.grid.cut = None
-        self._undo.append(self._snapshot())
+        self._undo.append(self._snapshot(others))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         self._fit_from = self._undo[-1][0]      # 変えた後に、行の高さを確かめる行を、この形と比べて決める
@@ -65,7 +68,7 @@ class TableMixin:
             self.status.configure(text=status)
 
     def _restore(self, snap):
-        sheet, dictionary, (anchor, cursor) = snap
+        sheet, dictionary, (anchor, cursor) = snap[:3]
         self._fit_from = None
         # フィルタは画面だけのものなので、元に戻さず、今のままにする。フィルタの字は、戻した後の記号の付け方に直す（仮名化を
         # 元に戻すと、記号の字のままでは、どの行にも合わなくなるため）
@@ -77,6 +80,8 @@ class TableMixin:
             filtering.apply(sheet)
         # 仮名化・解除を戻したときは、ほかのシートの同じ語・同じ記号も合わせる（session.replace_dictionary）
         self.session.replace_dictionary(copy.deepcopy(dictionary))
+        if len(snap) > 3:                   # 仮名化の画面の［変更］：ほかのシートは、写しに戻す
+            self.session.put_back_sheets(snap[3])
         self.session.sheet.table = sheet
         self.grid.set_sheet(sheet)
         clamp = lambda p: (min(p[0], sheet.rows - 1), min(p[1], sheet.cols - 1))
@@ -88,7 +93,7 @@ class TableMixin:
         self.grid.commit_edit()
         if not self._undo:
             return
-        self._redo.append(self._snapshot())
+        self._redo.append(self._snapshot(len(self._undo[-1]) > 3))
         self._restore(self._undo.pop())
         self.status.configure(text="元に戻しました。")
 
@@ -96,7 +101,7 @@ class TableMixin:
         self.grid.commit_edit()
         if not self._redo:
             return
-        self._undo.append(self._snapshot())
+        self._undo.append(self._snapshot(len(self._redo[-1]) > 3))
         self._restore(self._redo.pop())
         self.status.configure(text="やり直しました。")
 

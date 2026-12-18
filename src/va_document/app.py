@@ -230,6 +230,7 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         key("b", self.on_bold, lambda: pane.on_wrap("**"))
         key("l", lambda: self.on_align(LEFT_MARK))      # ［左］（Word と同じ Ctrl+L。2026-12-07）
         key("e", lambda: self.on_align(CENTER_MARK))
+        key("j", self.on_justify)                       # 両端揃え：配置の記号を外す（Word と同じ Ctrl+J。2026-12-18 班長指示）
         # テーブルの Ctrl+R は、Excel と同じ「右へ引く」（右揃えのキーにしない。2026-12-13 班長指示）。テキストとテーブルで、Ctrl+R の
         # 働きは違う
         key("r", lambda: self.on_align(RIGHT_MARK), lambda: pane.on_fill("col"), on_text=False)
@@ -402,6 +403,8 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self.tree.configure(yscrollcommand=tys.set)
         self.tree.pack(side="left", fill="both", expand=True)
         tys.pack(side="left", fill="y")
+        # 文書にある記号で、元の語のないもの（「（未入力）」の行）は灰色で示す（Ver510。2026-12-18 班長決定）
+        self.tree.tag_configure("unassigned", foreground=theme.NOTE)
         # 行をダブルクリックすると、その語の記号と元の語を変える画面を開く（2026-10-25 班長決定。登録した語の誤りの
         # 訂正と、文書をまたいでそろえる記号の付け替え。画面の下の［解除］で仮名化を解除する。2026-10-27 班長指示。
         # ［すべて解除］は、押すと構文ファイルが実名だらけになるので置かない）
@@ -461,6 +464,9 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         # じゃまになるため、右端にする。2026-10-24 班長指示）
         self.text.tag_configure("changed", rmargin=theme.CHANGE_BAR_WIDTH, rmargincolor=theme.ACCENT)
         self.text.tag_lower("found", "sel")
+        # 仮名化した語の地の色は、選んだ範囲の色の下に置く（後から作った印が上になり、選んだことが見えなかった。
+        # 2026-12-18 班長指摘）
+        self.text.tag_lower("registered", "sel")
         self._lower_current_line()      # 現在行の地の色は、ほかの印（蛍光ペンなど）の下に置く（current_line.py）
         self._bind_editor_keys()
         if self.file_drop:
@@ -613,12 +619,14 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         if self.table_active():
             self._render_preview()
             self._refresh_navigation()
+            self._refresh_unassigned()
             return
         self._tokenize_editor()
         self._highlight()
         self._render_preview()
         self._apply_marks_view()        # 組んだ結果の左の位置・番号を使う（marks_view.py）
         self._refresh_navigation()
+        self._refresh_unassigned()      # 貼った・取り込んだ文章の、元の語のない記号を仮名リストに出す
 
     def refresh_waiting(self):
         """プレビューの作り直しを待っているか。"""

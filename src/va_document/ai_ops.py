@@ -3,25 +3,53 @@
 
 メインの画面（app.MainWindow）の部品（mixin）。保存（on_save）は file_ops.FileMixin が持つ。
 """
+import copy
 from dataclasses import dataclass
 from tkinter import TclError, filedialog, messagebox
 
 from . import APP_NAME, clipboard, config, errors, vamd
-from .dialogs import UNREGISTER, ChangedOutsideDialog, EditDialog, LoadEntriesDialog, RegisterDialog
-from .pseudonym import KINDS, NotRegistrable, token_label, trim_selection
+from .dialogs import UNREGISTER, ChangedOutsideDialog, EntryDialog, LoadEntriesDialog
+from .pseudonym import (KINDS, TOKEN_RE, NotRegistrable, is_token, normalize_token, standin_spans, token_at, token_label,
+                        trim_selection)
+from .undo import undoable
+
+UNASSIGNED = "（未入力）"     # 仮名リストで、元の語のない記号の「元の語」の欄に出す字（Ver510）
+# 元の語のない記号を知らせるときに添える、元の語の入れ方（Ver510）
+HOW_TO_ASSIGN = "仮名リストの「（未入力）」の行をダブルクリックするか、記号を選んで［仮名化］を押すと、元の語（実名）を入れられます。"
 from .recover import PdfMismatch
 from .opening import OtherFileMissing
 
 
-def ask_token(parent, word, dictionary):
-    """仮名化する語 word の、種別と記号の字を尋ねて (種別, 記号の字) を返す。仮名化できない語（理由を知らせる）・取り消しなら None。
-    記号の英字は自動で振らず、利用者が必ず選ぶ（2026-10-25 班長決定）。"""
-    try:
-        dictionary.check(word)
-    except NotRegistrable as e:
-        messagebox.showerror(APP_NAME, str(e), parent=parent)
-        return None
-    return RegisterDialog(parent, word, dictionary).result
+def entry_form(parent, session, selected="", entry=None, extra=()):
+    """仮名化の画面（dialogs.EntryDialog）を開き、(result, plan) を返す。result は (元の語, 種別, 記号の字)・UNREGISTER・None。
+    plan は、仮名リストにない語・記号のとき（entry が None）の session.BindPlan（ほかは None）。記号の字は自動で振らず、
+    利用者が必ず選ぶ（2026-10-25 班長決定）。extra は、まだシートに入っていない字（表題などの画面の欄）。
+
+    選んだ字に改行・タブがあるときは、画面を開かずに知らせて (None, None) を返す。"""
+    selected = trim_selection(selected or "")
+    if any(ord(c) < 32 for c in selected):
+        messagebox.showerror(APP_NAME, "1つの段落の中で、文字だけを選んでください（改行・タブを含む範囲は仮名化できません）。",
+                             parent=parent)
+        return None, None
+    d = session.dictionary
+    if entry is not None:
+        def planner(word, kind, letters):
+            session.check_edit(entry.token, word, kind, letters)
+            token = d.check_token(kind, letters, keep=entry)
+            return "", token, token != entry.token
+    else:
+        sel_token = normalize_token(selected) if is_token(selected) else ""
+
+        def planner(word, kind, letters):
+            plan = session.plan_bind(selected, word, kind, letters, extra)
+            # 選んだ記号に元の語を入れるときは、記号が文章にあるのが当たり前なので、解除した記号の確かめはしない
+            # （前に別の語に使って解除していたときだけ確かめる）
+            ask = plan.new and (plan.token != sel_token or d.released.get(plan.token) is not None)
+            return plan.describe(), plan.token, ask
+    result = EntryDialog(parent, d, selected, entry, planner).result
+    if entry is not None or result is None or result == UNREGISTER:
+        return result, None
+    return result, session.plan_bind(selected, *result, extra)
 
 
 def warn_taken_in(parent, origin, problems):
@@ -52,16 +80,34 @@ class DictionaryStep:
     token: str
     before: str         # 書き換える前の文章
     after: str          # 書き換えた後の文章
+    snaps: tuple = None  # 仮名化の画面の［変更］：(前, 後) の (仮名リストの写し, session.capture_sheets)。Ctrl+Z・Ctrl+Y で、
+    #                      仮名リストとほかのシートを、この写しに戻す（代わりの字の置き換え・記号への元の語の入力。Ver510）
 
 
 class AiMixin:
     """AI 連携の操作（MainWindow に混ぜて使う）。テーブルの仮名化・回答の取り込みは table/ai_ops.py。"""
 
     def _refresh_dictionary(self):
+        """仮名リストを作り直す。文書にある記号で元の語のないものも、「（未入力）」として灰色で並べる（Ver510。2026-12-18 班長決定）。"""
+        rows = [(e.token, e.word, e.kind, ()) for e in self.session.dictionary.entries.values()]
+        rows += [(t, UNASSIGNED, TOKEN_RE.fullmatch(t).group(1), ("unassigned",))
+                 for t in self.session.unassigned_tokens(self._editor_raw())]
+        self._shown_rows = rows
         self.tree.delete(*self.tree.get_children())
-        for e in sorted(self.session.dictionary.entries.values(), key=lambda e: (KINDS.index(e.kind), e.token)):
-            self.tree.insert("", "end", iid=e.token, values=(e.token, e.word, e.kind))
+        for token, word, kind, tags in sorted(rows, key=lambda r: (KINDS.index(r[2]), r[0])):
+            self.tree.insert("", "end", iid=token, values=(token, word, kind), tags=tags)
         self._sync_ai_area()
+
+    def _editor_raw(self):
+        """テキストのエディターの字（テーブルのシート・組み立ての途中なら None）。"""
+        return None if "text" not in self.__dict__ or self.table_active() else self.raw_text()
+
+    def _refresh_unassigned(self):
+        """文章が変わった後に、仮名リストの「（未入力）」の行を合わせる（変わったときだけ作り直す）。"""
+        if "tree" not in self.__dict__:
+            return
+        if set(self.session.unassigned_tokens(self._editor_raw())) != {r[0] for r in getattr(self, "_shown_rows", ()) if r[1] == UNASSIGNED}:
+            self._refresh_dictionary()
 
     # ------------------------------------------------------------------
     # 「AI 連携」を出す・隠す（2026-11-24 班長決定。AI を使わない利用者のため）
@@ -109,24 +155,56 @@ class AiMixin:
         self.after_idle(self._align_ribbon_heights)
 
     def on_register(self):
-        word = trim_selection(self._selection())
-        if not word:
-            messagebox.showinfo(APP_NAME, "入力欄で、仮名化する語を選んでから押してください。", parent=self)
+        """［選択範囲を仮名化］（テキスト）。選んだ字で仮名化の画面を開く（何も選んでいなければ、空の画面。Ver510）。"""
+        selected = trim_selection(self._selection()) or self._select_token_at_cursor()
+        self.open_entry(selected, self.session.dictionary.find(selected) if selected else None)
+
+    def _select_token_at_cursor(self):
+        """字を選ばずに［仮名化］を押したとき、カーソルが記号の上にあれば、その記号を選んで返す（2026-12-18 班長指示）。
+        なければ ""。"""
+        line, col = map(int, self.text.index("insert").split("."))
+        span = token_at(self.text.get(f"{line}.0", f"{line}.end"), col)
+        if span is None:
+            return ""
+        self.text.tag_add("sel", f"{line}.{span[0]}", f"{line}.{span[1]}")
+        return self.text.get(f"{line}.{span[0]}", f"{line}.{span[1]}")
+
+    def open_entry(self, selected="", entry=None):
+        """仮名化の画面を開き、答えに合わせて、仮名化・元の語と記号の変更・解除をする（テキストとテーブルで共通。Ver510）。"""
+        if self.table_active():
+            self.table_pane.grid.commit_edit()
+        result, plan = entry_form(self, self.session, selected, entry)
+        if result is None:
             return
-        found = self.session.dictionary.find(word)
-        if found is not None:
-            if messagebox.askyesno(APP_NAME, f"「{found.word}」は {found.token} として仮名化しています。仮名化を解除しますか？",
-                                   parent=self):
-                self._unregister(found.token)
-            return
-        chosen = ask_token(self, word, self.session.dictionary)
-        if chosen is None:
-            return
+        if result == UNREGISTER:
+            self.dispatch("_unregister", entry.token)
+        elif entry is not None:
+            self._apply_edit(entry, result)
+        else:
+            self.dispatch("apply_bind", plan)
+
+    def apply_bind(self, plan):
+        """仮名化の画面の［変更］（仮名リストにない語・記号。テキスト）。代わりの字・記号をエディターで置き換え、ほかのシートも
+        置き換えて、元の語を仮名リストに入れる。Ctrl+Z 1回で、置き換えと仮名リストを一緒に戻す（ほかのシートも、写しで戻す）。"""
         before = self.raw_text()
-        token = self.session.dictionary.register(word, *chosen)
-        self._after_dictionary_change()  # エディターの同じ語を、すべて記号に置き換える
-        self._note_dictionary_step(True, word, chosen[0], token, before)
-        self.status.configure(text=f"「{word}」を {token} として仮名化しました。")
+        snap = (copy.deepcopy(self.session.dictionary), self.session.capture_sheets())
+        # 選んだ記号に元の語を入れるだけのときも、その記号を置き換え直して、Ctrl+Z の記録に残す（字は変わらない）
+        target = plan.standin or (plan.token if plan.new else "")
+        spans = standin_spans(before, target) if target else []
+        with undoable(self.text):
+            for a, b in reversed(spans):
+                self.text.delete(f"1.0+{a}c", f"1.0+{b}c")
+                self.text.insert(f"1.0+{a}c", plan.token)
+            self.session.bind(plan, skip=self.session.sheet)
+            self._after_dictionary_change()  # エディターの元の語を、すべて記号に置き換える
+        if spans or self.raw_text() != before:
+            self._redo_steps.clear()
+            after = (copy.deepcopy(self.session.dictionary), self.session.capture_sheets())
+            self._undo_steps.append(DictionaryStep(True, plan.word, plan.kind, plan.token, before, self.raw_text(),
+                                                   (snap, after)))
+        self.text.edit_modified(False)
+        self._update_title()
+        self.status.configure(text=plan.done())
 
     def _note_dictionary_step(self, registered, word, kind, token, before):
         self._redo_steps.clear()
@@ -179,7 +257,21 @@ class AiMixin:
 
     def _apply_step(self, step, register):
         """Ctrl+Z・Ctrl+Y で戻した文章に合わせて、一覧の語を足す・除く。除くときは解除と同じ処理を通す（語が文章に
-        残っていると、保存するときに知らせる）。"""
+        残っていると、保存するときに知らせる）。仮名化の画面の［変更］は、写しに戻す。"""
+        if step.snaps is not None:
+            dictionary, sheets = step.snaps[1 if register else 0]
+            self.session.dictionary = copy.deepcopy(dictionary)
+            self.session.put_back_sheets(sheets)
+            if step.word not in step.snaps[0][0].entries:
+                # 新しく入れた元の語は、解除と同じく覚える（文章に実名のまま残れば、保存するときに知らせる）
+                if register:
+                    self.session.released.pop(step.word, None)
+                else:
+                    self.session.released[step.word] = None
+            self._after_dictionary_change(tokenize=False)
+            self.status.configure(text=f"「{step.word}」を {step.token} として仮名化しました。" if register else
+                                  f"「{step.word}」（{step.token}）の仮名化を解除しました。")
+            return
         if register:
             self.session.dictionary.register(step.word, step.kind, token_label(step.token))
             message = f"「{step.word}」を {step.token} として仮名化しました。"
@@ -217,22 +309,18 @@ class AiMixin:
             self.status.configure(text=f"「{e.word}」（{e.token}）の仮名化を解除しました。")
 
     def on_edit_entry(self):
-        """一覧の行をダブルクリックしたとき、その語の記号と元の語を変える（2026-10-25 班長決定）。元の語を直すと
-        文章の中のその記号がすべて新しい語になり、新しい語がエディターに実名のままあれば記号にする。記号を変えると、
-        エディターの記号も変える（前の記号を別の語に付けるときは、画面で確かめる）。画面の［解除］で、仮名化を解除する
-        （2026-10-27 班長指示。一覧の横の［解除］［変更］のボタンは置かない）。"""
+        """一覧の行をダブルクリックしたとき、仮名化の画面を開く（2026-10-25 班長決定。Ver510 で［選択範囲を仮名化］と同じ画面にした）。
+        「（未入力）」の行は、その記号を選んだものとして開く（記号に元の語を入れる）。"""
         sel = self.tree.selection()
         if not sel:
             return
         e = self.session.dictionary.find(sel[0])
-        if e is None:
-            return
-        chosen = EditDialog(self, e, self.session.dictionary).result
-        if chosen is None:
-            return
-        if chosen == UNREGISTER:
-            self.dispatch("_unregister", e.token)
-            return
+        self.open_entry("" if e is not None else sel[0], e)
+
+    def _apply_edit(self, e, chosen):
+        """仮名リストにある語 e の記号と元の語を変える（2026-10-25 班長決定）。元の語を直すと文章の中のその記号がすべて新しい語に
+        なり、新しい語がエディターに実名のままあれば記号にする。記号を変えると、エディターの記号も変える（前の記号を別の語に
+        付けるときは、画面で確かめる）。"""
         table = self.table_active()
         if table:                           # テーブルでは、一覧も Ctrl+Z で戻せる
             self.table_pane.grid.commit_edit()
@@ -407,7 +495,7 @@ class AiMixin:
             self.text.see(f"{r.changed_lines[0] + 1}.0")
         problems = []
         if r.unknown_tokens:
-            problems.append("仮名化する語の一覧にない記号（記号のまま入れました）：" + "、".join(r.unknown_tokens))
+            problems.append("仮名化する語の一覧にない記号（記号のまま入れました）：" + "、".join(r.unknown_tokens) + "\n" + HOW_TO_ASSIGN)
         if r.lost_tokens:
             problems.append("前の文章にあって、なくなった記号：" + "、".join(r.lost_tokens))
         if r.lost_marks:

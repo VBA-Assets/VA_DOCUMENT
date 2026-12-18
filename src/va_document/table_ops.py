@@ -324,6 +324,16 @@ class TableCellMixin:
             if not release:
                 self.text.insert(f"{n}.{pos}", mark)
 
+    def _clear_columns(self, columns):
+        """区切りの行のセルの : を外し、列の配置を標準（---）に戻す（Ctrl+J。- と = の種類と数、{字数} は変えない）。"""
+        for n, s, e in sorted(columns, reverse=True):
+            cell = self.text.get(f"{n}.{s + 1}", f"{n}.{e}")
+            start = s + 1 + len(cell) - len(cell.lstrip(" 　"))
+            core = SEP_COLUMN_RE.search(cell).group(1)
+            if core.strip(":") != core:
+                self.text.delete(f"{n}.{start}", f"{n}.{start + len(core)}")
+                self.text.insert(f"{n}.{start}", core.strip(":"))
+
     def _align_columns(self, columns, mark):
         """区切りの行のセルの : を付け替える（左は :---、中央は :---:、右は ---:）。すべての列が既にその配置なら、
         標準の左（---）に戻す。- と = の種類と数は変えない（2重線の設定は変わらない）。"""

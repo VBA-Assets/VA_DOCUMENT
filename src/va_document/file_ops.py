@@ -347,7 +347,7 @@ class FileMixin:
         if messagebox.askyesno(APP_NAME, "仮名化を解除した語（または、変える前の元の語）が、文章に残っています：\n"
                                f"{lines}{more}\n\nこのまま保存すると、構文ファイル（AI に渡すもの）に実名のまま書かれます。"
                                "仮名化するはずの語であれば、直してから保存してください。"
-                               "仮名化するときは、語を選んで［選択範囲を仮名化］を押してください。\n\n"
+                               "仮名化するときは、語を選んで［仮名化］を押してください。\n\n"
                                "このまま保存しますか？", parent=self):
             self.session.accept_released(found)
             return True
@@ -444,7 +444,7 @@ class FileMixin:
             return True
         return messagebox.askyesno(APP_NAME, "仮名化する語の一覧にない記号があります（AI が作った記号など）：\n"
                                    + "、".join(unknown) + "\n\nこのまま保存すると、PDF には記号のまま出ます。"
-                                   "元の語が分かれば、記号を直すか、元の語を選んで仮名化してください。\n"
+                                   "元の語が分かれば、仮名リストの「（未入力）」の行をダブルクリックするか、記号を選んで［仮名化］を押すと、元の語（実名）を入れられます。\n"
                                    "このまま保存しますか？", parent=self)
 
     def _ask_pdf_path(self):

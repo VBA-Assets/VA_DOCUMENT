@@ -408,3 +408,67 @@ class Dictionary:
 def tokens_in(text):
     """文章の中の記号を、出てくる順に（英字・数字を全角にそろえて）返す。"""
     return [normalize_token(m.group(0)) for m in TOKEN_RE.finditer(text)]
+
+
+def token_at(line, col):
+    """行 line の col 字目（字と字の間の位置。カーソルの位置）にある記号の (始め, 終わり)。ないときは None。記号の後ろの
+    〕のすぐ右も、その記号の上とする（〕の右半分を押すと、カーソルはその右に来るため）。前の記号の〕と次の記号の〔の間なら、
+    次の記号とする。"""
+    spans = [(m.start(), m.end()) for m in TOKEN_RE.finditer(line)]
+    return next((s for s in spans if s[0] <= col < s[1]), None) or next((s for s in spans if s[1] == col), None)
+
+
+def is_token(text):
+    """字 text（前後の空白・改行を除く）の全体が、1つの記号の形か（〔人名Ａ〕・〔人名A〕など。仮名リストにあるかは問わない）。"""
+    return TOKEN_RE.fullmatch(normalize_token(trim_selection(text))) is not None
+
+
+# ---------- 代わりの字の置き換え（Ver510。2026-12-18 班長決定） ----------
+# AI が実名の代わりに書いた字（「甲」「A」「被告人」など）を選び、仮名化の画面で元の語に実名を入れると、すべてのシートの
+# その字を記号に置き換える。代わりの字は仮名リストに入れない（入れると、後でその字を打つたびに記号になるため）。
+
+_ALNUM_RE = re.compile("[0-9A-Za-z０-９Ａ-Ｚａ-ｚ]")
+
+
+def _is_alnum(c):
+    return bool(_ALNUM_RE.fullmatch(c))
+
+
+def standin_spans(text, standin):
+    """文章 text の中の、代わりの字 standin を置き換える所 [(始め, 終わり)]。
+
+    ・選んだ字と同じ字だけ（半角の「A」と全角の「Ａ」は別の字）。文章にある記号の中は飛ばす。
+    ・代わりの字の端が英字・数字なら、その側の隣が英字・数字の所は飛ばす（「A」を置き換えても「A4判」「PDF」は残す）。
+      漢字・かなは、語の切れ目を字から決められないので、ほかの語の中の同じ字も置き換える（今の仮名化と同じ）。
+    ・代わりの字が記号の形（〔人名Ａ〕）なら、同じ記号（英字が半角のものも）を置き換える（記号を付け替えるとき）。"""
+    if not standin:
+        return []
+    if is_token(standin):
+        target = normalize_token(standin)
+        return [(m.start(), m.end()) for m in TOKEN_RE.finditer(text) if normalize_token(m.group(0)) == target]
+    taken = [False] * len(text)
+    for m in TOKEN_RE.finditer(text):
+        for i in range(m.start(), m.end()):
+            taken[i] = True
+    head, tail = _is_alnum(standin[0]), _is_alnum(standin[-1])
+    out, start = [], 0
+    while True:
+        k = text.find(standin, start)
+        if k < 0:
+            return out
+        end = k + len(standin)
+        if (any(taken[k:end]) or head and k > 0 and _is_alnum(text[k - 1])
+                or tail and end < len(text) and _is_alnum(text[end])):
+            start = k + 1
+            continue
+        out.append((k, end))
+        start = end
+
+
+def replace_standin(text, standin, token):
+    """文章 text の代わりの字 standin を、すべて記号 token にする（standin_spans の所だけ）。"""
+    out, pos = [], 0
+    for a, b in standin_spans(text, standin):
+        out += [text[pos:a], token]
+        pos = b
+    return "".join(out) + text[pos:]

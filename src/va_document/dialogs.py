@@ -1,4 +1,4 @@
-"""確認の画面（種別の選択・記号と元の語の変更・外で書き換えられた・記号の元の語・内容証明・オプション・AI への指示・
+"""確認の画面（仮名化・外で書き換えられた・記号の元の語・内容証明・オプション・AI への指示・
 印刷）。
 
 テキストとテーブルの両方で使う画面は、文の中の言葉（「エディター」か「表」か）だけが違うので、言葉を Words にまとめ、
@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from tkinter import messagebox, ttk
 
 from . import APP_NAME, errors, theme
-from .pseudonym import CLOSE, KINDS, OPEN, NotRegistrable, letters_to_number, make_token, normalize_label, token_label
+from .pseudonym import (CLOSE, KINDS, OPEN, TOKEN_RE, Entry, NotRegistrable, is_token, letters_to_number, make_token,
+                        normalize_label, normalize_token, token_label, trim_selection)
 
 
 @dataclass(frozen=True)
@@ -154,84 +155,112 @@ class _TokenFields:
         return self.kind.get(), self.letters.get()
 
 
-class RegisterDialog(_Dialog, _TokenFields):
-    """仮名化する語の種別と記号の字を決める。result は (種別, 記号の字)。"""
+class EntryDialog(_Dialog, _TokenFields):
+    """仮名化の画面（Ver510。2026-12-18 班長決定。それまでの「仮名化」と「記号・元の語の変更」の2つの画面を1つにした）。
 
-    def __init__(self, parent, word, dictionary):
+    ［選択範囲を仮名化］と、仮名リストの行のダブルクリックで開く。欄は「元の語」「種別」「記号の字」で、どの開き方でも同じ並びとし、
+    どの欄もいつでも直せる。開いたときに入れておく値だけが、開き方で違う。
+    ・selected：選んだ字。記号の形なら種別と記号の字に、そうでなければ元の語に入れる（仮名リストにあれば、もう一方も埋める）。
+    ・entry：仮名リストにある語（Entry）。元の語・種別・記号の字を埋め、［解除］を押せるようにする。
+    ・planner(元の語, 種別, 記号の字)：(画面の下に出す文, 記号, 解除した記号を付けるかを確かめるか) を返す。結べなければ
+      NotRegistrable（理由を知らせて画面を閉じない）。文書は変えない。
+    result は (元の語, 種別, 記号の字)・UNREGISTER・None（キャンセル）。"""
+
+    def __init__(self, parent, dictionary, selected="", entry=None, planner=None):
         super().__init__(parent, "仮名化")
         self.result = None
-        self.word = word
+        self.entry, self.planner = entry, planner
+        self.selected = trim_selection(selected or "")
+        self.selected_token = normalize_token(self.selected) if is_token(self.selected) else ""
+        if entry is not None:
+            word, kind, letters = entry.word, entry.kind, token_label(entry.token) or ""
+        elif self.selected_token:
+            word, kind, letters = "", TOKEN_RE.fullmatch(self.selected_token).group(1), token_label(self.selected_token)
+        else:
+            word, kind, letters = self.selected, KINDS[0], ""
         body = ttk.Frame(self, padding=(16, 14, 16, 4))
         body.pack(fill="both")
-        ttk.Label(body, text=f"「{word}」を仮名化します。種別を選び、記号の字を入れてください。").pack(anchor="w")
-        self.token_fields(body, dictionary, KINDS[0], "")
-        self.buttons("仮名化する", self.ok)
-        self.bind("<Return>", lambda e: self.ok())
-        self.letters_box.focus_set()
-        self.run()
-
-    def target_word(self):
-        return self.word
-
-    def ok(self):
-        self.result = self.checked_token()
-        if self.result is not None:
-            self.destroy()
-
-
-# 変更の画面で［解除］を押したときの result
-UNREGISTER = "unregister"
-
-
-class EditDialog(_Dialog, _TokenFields):
-    """仮名化した語の記号と元の語を変える（2026-10-25 班長決定）。result は (元の語, 種別, 記号の字)。
-    画面の下の［解除］で仮名化を解除する（確かめてから。result は UNREGISTER。2026-10-27 班長指示で、一覧の横の
-    ［解除］［変更］のボタンをやめ、この画面に移した）。"""
-
-    def __init__(self, parent, entry, dictionary):
-        super().__init__(parent, "記号・元の語の変更")
-        self.result = None
-        self.entry = entry
-        body = ttk.Frame(self, padding=(16, 14, 16, 4))
-        body.pack(fill="both")
-        ttk.Label(body, text=f"{entry.token}（{entry.word}）の、元の語と記号を変えます。",
-                  wraplength=420, justify="left").pack(anchor="w", pady=(0, 8))
+        # 文ごとに改行する（Tk の折り返しは、「PDF」の後の空白でも切れるため）
+        head = (f"{entry.token}（{entry.word}）の、元の語と記号を変えます。" if entry is not None else
+                "元の語には、プレビューと PDF に出す語（実名）を入れます。\n種別を選び、記号の字を入れてください。")
+        ttk.Label(body, text=head, justify="left").pack(anchor="w", pady=(0, 8))
         row = ttk.Frame(body)
         row.pack(anchor="w", fill="x")
         ttk.Label(row, text="元の語").pack(side="left", padx=(0, 8))
-        self.word = tk.StringVar(value=entry.word)
+        self.word = tk.StringVar(value=word)
         box = ttk.Entry(row, textvariable=self.word, width=36)
         box.pack(side="left", fill="x", expand=True)
-        self.token_fields(body, dictionary, entry.kind, token_label(entry.token) or "", keep=entry)
-        # 文ごとに改行する（Tk の折り返しは行頭の禁則を守らず、「AI」の後の空白でも切れるため）
-        ttk.Label(body, text=f"元の語を直すと、{self.words.rename}の中のこの記号は、すべて新しい語になります（誤字の訂正など）。\n"
-                  f"記号を変えると、{self.words.tokens}の記号も変わります（{self.words.earlier}と記号をそろえるときなど）。\n"
-                  "AI の前の回答にある前の記号は、取り込むときに「仮名化する語の一覧にない記号」として知らせます。",
-                  style="Note.TLabel", justify="left").pack(anchor="w", pady=(8, 0))
-        bar = self.buttons("変える", self.ok)
-        # ［解除］は、［変える］［キャンセル］から離して左端に置く
-        ttk.Button(bar, text="解除", command=self.unregister).pack(side="left")
+        # 選んだ記号は、使っている記号・解除した記号の一覧に出さない（これから元の語を入れる記号なので）
+        keep = entry if entry is not None else (Entry("", kind, self.selected_token) if self.selected_token else None)
+        self.token_fields(body, dictionary, kind, letters, keep=keep)
+        self.note = ttk.Label(body, text="", style="Note.TLabel", wraplength=440, justify="left")
+        if entry is None:                   # 仮名リストにある語では、下の決まった説明を出す
+            self.note.pack(anchor="w", pady=(8, 0))
+        else:
+            # 文ごとに改行する（Tk の折り返しは行頭の禁則を守らず、「AI」の後の空白でも切れるため）
+            ttk.Label(body, text=f"元の語を直すと、{self.words.rename}の中のこの記号は、すべて新しい語になります（誤字の訂正など）。\n"
+                      f"記号を変えると、{self.words.tokens}の記号も変わります（{self.words.earlier}と記号をそろえるときなど）。\n"
+                      "AI の前の回答にある前の記号は、取り込むときに「仮名化する語の一覧にない記号」として知らせます。",
+                      style="Note.TLabel", justify="left").pack(anchor="w", pady=(8, 0))
+        bar = self.buttons("変更", self.ok)
+        # ［解除］は、［変更］［キャンセル］から離して左端に置く。仮名リストにある語のときだけ押せる
+        self.unregister_button = ttk.Button(bar, text="解除", command=self.unregister,
+                                            state="normal" if entry is not None else "disabled")
+        self.unregister_button.pack(side="left")
         self.bind("<Return>", lambda e: self.ok())
-        box.select_range(0, "end")
-        box.focus_set()
+        for var in (self.word, self.kind, self.letters):
+            var.trace_add("write", lambda *a: self._show_plan())
+        self._show_plan()
+        # 最初に打つ欄に、字を打てる状態で開く（語を選んだときは記号の字、記号を選んだとき・何も選ばないときは元の語）
+        if entry is None and self.selected and not self.selected_token:
+            self.letters_box.focus_set()
+        else:
+            box.select_range(0, "end")
+            box.focus_set()
         self.run()
+
+    def _plan(self):
+        return self.planner(self.word.get(), self.kind.get(), self.letters.get())
+
+    def _show_plan(self):
+        """［変更］を押すと何が起きるかを、画面の下に出す（結べないあいだは出さない。理由は［変更］を押したときに知らせる）。"""
+        if self.planner is None:
+            return
+        try:
+            text = self._plan()[0]
+        except (NotRegistrable, ValueError, KeyError):
+            text = ""
+        # 空白で折り返さないようにする（記号の前後の空白で切れると、読みにくいため。字の数で折り返す）
+        self.note.configure(text=text.replace(" ", "\u00a0"))
 
     def target_word(self):
         return self.word.get()
 
     def ok(self):
-        token = self.checked_token()
-        if token is not None:
-            self.result = (self.word.get(), *token)
-            self.destroy()
+        try:
+            _, token, ask_reuse = self._plan() if self.planner else ("", None, False)
+        except NotRegistrable as e:
+            messagebox.showerror(APP_NAME, str(e), parent=self)
+            return
+        if ask_reuse:
+            warning = self.dictionary.reuse_warning(token, self.word.get())
+            if warning and not messagebox.askyesno(APP_NAME, warning, parent=self):
+                self.letters_box.focus_set()
+                return
+        self.result = (self.word.get(), self.kind.get(), self.letters.get())
+        self.destroy()
 
     def unregister(self):
         """仮名化を解除する（記号は元の語に戻る）。［いいえ］なら画面に戻る。"""
         e = self.entry
-        if messagebox.askyesno(APP_NAME, f"「{e.word}」（{e.token}）の仮名化を解除しますか？\n"
-                               f"{self.words.tokens}の記号は、元の語に戻ります。", parent=self):
+        if e is not None and messagebox.askyesno(APP_NAME, f"「{e.word}」（{e.token}）の仮名化を解除しますか？\n"
+                                                 f"{self.words.tokens}の記号は、元の語に戻ります。", parent=self):
             self.result = UNREGISTER
             self.destroy()
+
+
+# 仮名化の画面で［解除］を押したときの result
+UNREGISTER = "unregister"
 
 
 class _ChoiceDialog(_Dialog):
@@ -343,7 +372,7 @@ class MissingDialog(_Dialog):
         head = ttk.Frame(self, padding=(12, 12, 12, 4))
         head.pack(fill="x")
         ttk.Label(head, text="次の記号の元の語が、PDF から求まりませんでした。分かるものは入力してください。\n"
-                             f"空のままにした記号は、記号のまま{self.words.missing_place}に入ります（後から［選択範囲を仮名化］で仮名化できます）。",
+                             f"空のままにした記号は、記号のまま{self.words.missing_place}に入ります（後から、仮名リストの「（未入力）」の行をダブルクリックして入れられます）。",
                   justify="left").pack(anchor="w")
         grid = ttk.Frame(self, padding=(12, 4))
         grid.pack(fill="both", expand=True)

@@ -196,7 +196,7 @@ class AreaDialog(_Dialog):
         box.pack(anchor="w", fill="x")
         self.register = register
         if register is not None:
-            ttk.Button(body, text="選択範囲を仮名化…", style="Small.TButton", command=self.on_register
+            ttk.Button(body, text="仮名化…", style="Small.TButton", command=self.on_register
                        ).pack(anchor="w", pady=(6, 0))
         self.align = tk.StringVar(value=align or "")
         if align is not None:
