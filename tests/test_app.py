@@ -1275,7 +1275,8 @@ def test_buttons_have_icons(window):
     assert icons.icon_png("save", 24)[:4] == b"\x89PNG"
     # Office の色付きアイコンのように2色（塗りつぶし版を薄い青で下に敷く。2026-10-24 班長指示）
     for name in set(icons.BUTTON_ICONS.values()) - set(drawn_icons.NAMES):     # 罫線などは、その場で描く
-        assert (icons.ICON_DIR / f"{name}_filled.svg").exists(), name
+        # ［書式付き］［構文］だけは、線だけの白黒（塗りがあると見えにくい。2026-12-19 班長指示）
+        assert (icons.ICON_DIR / f"{name}_filled.svg").exists() == (name not in ("view_formatted", "view_syntax")), name
     pix = icons.icon_image("save", 32)
     tint = tuple(int(theme.ICON_TINT[k:k + 2], 16) for k in (1, 3, 5))
     colors = {pix.getpixel((x, y))[:3] for x in range(pix.width) for y in range(pix.height) if pix.getpixel((x, y))[3] == 255}
@@ -1585,7 +1586,7 @@ def test_wrap_buttons_on_whole_and_multiple_lines(window):
     select("1.3", "6.3")
     window.on_highlight()
     assert lines(6) == ["第一の==**文**。==", "", "<<<", "| a | b |", "## ==見出し==", "==最後の==文。"]
-    assert window._selection().startswith("**文**。") and window._selection().endswith("最後の")
+    assert window._selection().startswith("文**。") and window._selection().endswith("最後の")
     window.on_highlight()                                # すべて囲まれていれば、すべて外す
     assert window.raw_text() == src
     select("5.0", "6.end")
@@ -1652,7 +1653,7 @@ def test_bold_heading_keeps_selection(window):
     window._load_text("# 請求の原因\n# 結論\n")
     window.text.tag_add("sel", "1.2", "1.end")
     window.on_bold()
-    assert window._selection() == "**請求の原因**"
+    assert window.text.get("sel.first", "sel.last") == "**請求の原因**"
     window.on_bold()
     assert window.raw_text().split("\n")[:2] == ["# 請求の原因", "# 結論"]
     assert window._selection() == "請求の原因"
@@ -1755,8 +1756,10 @@ def test_heading_space_by_selecting_heading(window):
     select("2.0", "3.0")
     assert window.on_editor_return() == "break"
     assert lines()[:3] == ["# 第一", "", "## 小"] and lines()[-3:] == ["", "## 小２", "本文。"]
-    # 選んでいないとき（見出しの行の先頭でも）・見出しの一部・本文の行・2行にまたがる選択では、エディターのもとの
+    # ［構文］では、選んでいないとき（見出しの行の先頭でも）・見出しの一部・本文の行・2行にまたがる選択では、エディターのもとの
     # 働きのまま（None を返す）
+    window.marks_var.set(True)
+    window.on_toggle_marks()
     window._load_text(src)
     window.text.tag_remove("sel", "1.0", "end")
     window.text.mark_set("insert", "4.0")
@@ -1766,6 +1769,8 @@ def test_heading_space_by_selecting_heading(window):
         assert window.on_editor_return() is None, (a, b)
     window.text.tag_remove("sel", "1.0", "end")
     assert window.raw_text().rstrip("\n") == src
+    window.marks_var.set(False)
+    window.on_toggle_marks()
 
 
 def test_heading_space_sets_upper_levels_and_releases_lower_levels(window):
@@ -1798,8 +1803,9 @@ def test_heading_space_sets_upper_levels_and_releases_lower_levels(window):
 
 
 def test_heading_space_keys_reach_the_editor(window):
-    """実際の Enter のキーで働く。選ばずに押した Enter・Backspace は、見出しの行の先頭でもふつうの改行・削除になる。
-    Ctrl+Enter は改ページのまま。"""
+    """実際の Enter のキーで働く。選ばずに押した Enter は、見出しの行の先頭でもふつうの改行になる。前の空行は、
+    空行の Delete で消す（見出しの行の先頭の Backspace は、［書式付き］では見出しの記号を外す。2026-12-19）。Ctrl+Enter は
+    改ページのまま。"""
     _focus_editor(window)
     window._load_text("# 第一\n本文。\n# 第二\n本文。")
     window.text.tag_add("sel", "3.0", "3.end")
@@ -1807,8 +1813,8 @@ def test_heading_space_keys_reach_the_editor(window):
     window.text.event_generate("<Return>")
     assert _lines(window, 1, 5) == ["# 第一", "本文。", "", "# 第二", "本文。"]
     window.text.tag_remove("sel", "1.0", "end")
-    window.text.mark_set("insert", "4.0")                # 見出しの行の先頭の Backspace：その空行だけを消す
-    window.text.event_generate("<BackSpace>")
+    window.text.mark_set("insert", "3.0")                # 空行の Delete：その空行だけを消す
+    window.text.event_generate("<Delete>")
     assert _lines(window, 1, 4) == ["# 第一", "本文。", "# 第二", "本文。"]
     window._load_text("# 第一\n本文。\n# 第二\n本文。")
     window.text.mark_set("insert", "3.0")                # 見出しの行の先頭の Enter：ふつうの改行（その見出しだけ）
@@ -1992,8 +1998,8 @@ def _hidden_text(window, line):
 
 
 def test_marks_view(window):
-    """［マークダウン］を外すと、エディターの記号を隠し、書式を当て、番号を左に重ねる。字そのものは変えない。カーソルの行は
-    記号を出す（2026-11-30 班長指示。VA Table の［記号］と同じ考え方）。"""
+    """［マークダウン］を外すと、エディターの記号を隠し、書式を当て、番号を左に重ねる。字そのものは変えない。カーソルの行も
+    隠したままにする（2026-12-19 班長決定。それまでは、カーソルの行だけ記号を出していた）。"""
     window.deiconify()
     window.geometry("1400x800")
     window.marks_var.set(False)
@@ -2006,19 +2012,20 @@ def test_marks_view(window):
     assert window.raw_text() == MARKS_TEXT.rstrip("\n") or window.raw_text() == MARKS_TEXT
     assert _hidden_text(window, 1) == ":=: " and "view_center" in window.text.tag_names("1.5")
     assert _hidden_text(window, 2) == "# " and _hidden_text(window, 3) == "## "
-    assert _hidden_text(window, 4) == ""                     # カーソルの行は記号を出す
+    assert _hidden_text(window, 4) == "****"                 # カーソルの行も隠す
     assert _hidden_text(window, 5) == "- " and _hidden_text(window, 7) == "->2 "
     assert "view_center" in window.text.tag_names("6.5")
     assert _hidden_text(window, 8) == "" and _hidden_text(window, 9) == ""      # 表・改ページの行は隠さない
     # 見出し・箇条書きの番号を、左に重ねる（組んだときと同じ番号）
     numbers = [lab.cget("text") for lab in window._number_labels if lab.va_place]
     assert numbers == ["第１", "１", "・"]
-    # カーソルを動かすと、新しい行の記号を出し、前の行を隠す
+    # カーソルを見出しの行に動かしても、記号は出さず、番号も出したまま。カーソルは、隠した記号の後ろに置く
     window.text.mark_set("insert", "2.0")
     window._show_current_line()
     window.update()
-    assert _hidden_text(window, 2) == "" and _hidden_text(window, 4) == "****"
-    assert [lab.cget("text") for lab in window._number_labels if lab.va_place] == ["１", "・"]
+    assert _hidden_text(window, 2) == "# " and _hidden_text(window, 4) == "****"
+    assert window.text.index("insert") == "2.2"
+    assert [lab.cget("text") for lab in window._number_labels if lab.va_place] == ["第１", "１", "・"]
     # 番号を押すと、その段落の本文の頭にカーソルが動く
     label = next(lab for lab in window._number_labels if lab.va_place and lab.cget("text") == "１")
     window._on_number_click(label)
@@ -2069,7 +2076,7 @@ def test_marks_view_places_images_and_tables(window):
 
 def test_marks_view_hides_highlight_marks(window):
     """［マークダウン］を外したとき、蛍光ペンの == は、表のセル・ヘッダーの行でも隠す（表の | と [HEADER] は出したまま）。
-    蛍光ペンの状態では、付けた直後のカーソルの行の == も隠す。隠した記号の際まで選んでも、記号は重ならない
+    付けた直後のカーソルの行の == も隠す。隠した記号の際まで選んでも、記号は重ならない
     （2026-11-30 班長指摘「蛍光ペンのマークダウンが、記号のチェックを外しても表示されている」）。"""
     window.deiconify()
     window.marks_var.set(False)
@@ -2081,7 +2088,7 @@ def test_marks_view_hides_highlight_marks(window):
     window._show_current_line(force=True)
     assert _hidden_text(window, 6) == "====" and _hidden_text(window, 7) == "===="
     assert _hidden_text(window, 5) == ""
-    # 蛍光ペンの状態で付けた直後も、カーソルの行の == を隠す。やめると出す
+    # 蛍光ペンの状態で付けた直後も、やめた後も、カーソルの行の == を隠す
     window.text.tag_remove("sel", "1.0", "end")
     window.on_highlight()
     window.text.tag_add("sel", "8.0", "8.2")
@@ -2091,7 +2098,7 @@ def test_marks_view_hides_highlight_marks(window):
     assert window.text.get("8.0", "8.end") == "==最後==の行。" and _hidden_text(window, 8) == "===="
     window.on_highlight()                   # やめる
     window._show_current_line()
-    assert not window.pen_on and _hidden_text(window, 8) == ""
+    assert not window.pen_on and _hidden_text(window, 8) == "===="
     # 隠した == の際（行の頭）から選んで付けても、記号は重ならない
     window.text.mark_set("insert", "1.0")
     window._show_current_line()
@@ -2522,6 +2529,41 @@ def test_options_dialog_has_navigation_fonts(window, monkeypatch):
             dlg.destroy()
 
 
+def test_options_dialog_reset_all(window, monkeypatch):
+    """［すべてを既定に戻す］は、書体・字の大きさ・行の間隔と AI への指示の画面の値だけを既定にし、［OK］で決まる。
+    保存場所と、今の文書の番号と目次は変えない（2026-12-19 班長決定）。"""
+    from va_document import dialogs
+    from va_document.table import syntax
+    monkeypatch.setattr(dialogs._Dialog, "run", lambda self: None)
+    folder = str(Path.cwd())
+    cfg = app.config.AppConfig(vamd_folder=folder, editor_font_family="ＭＳ ゴシック", editor_font_size=15, editor_line_spacing_pt=9,
+                               nav_font_family="ＭＳ ゴシック", nav_font_size=14, nav_line_spacing_pt=8)
+    settings = vamd.Settings(page_continued=False, heading_continued=True, toc_all=False)
+
+    def dialog():
+        return dialogs.OptionsDialog(window, cfg, ["ＭＳ ゴシック"], (8, 20), (6, 15),
+                                     {"prompt": ("直した指示\n", vamd.PROMPT), "table_prompt": (syntax.PROMPT, syntax.PROMPT)}, (0, 15), settings)
+
+    def button(dlg, text):
+        return next(b for b in _widgets(dlg, tk.ttk.Button) if str(b.cget("text")) == text)
+    dlg = dialog()
+    assert "書き換えられた" in str(dlg.prompt_notes["prompt"].cget("text"))
+    button(dlg, "すべてを既定に戻す").invoke()
+    assert "既定の指示" in str(dlg.prompt_notes["prompt"].cget("text"))
+    assert dlg.result is None                       # まだ決まらない
+    button(dlg, "OK").invoke()
+    base, r = app.config.AppConfig(), dlg.result
+    assert (r["font_family"], r["font_size"], r["line_spacing"]) == ("", base.editor_font_size, base.editor_line_spacing_pt)
+    assert (r["nav_font_family"], r["nav_font_size"], r["nav_line_spacing"]) == ("", base.nav_font_size, base.nav_line_spacing_pt)
+    assert r["prompt"] == vamd.PROMPT and r["table_prompt"] is None         # もともと既定の指示は、直していない扱い
+    assert r["vamd_folder"] == folder
+    assert r["document"] == {"page_continued": False, "heading_continued": True, "toc_all": False}
+    dlg = dialog()
+    button(dlg, "すべてを既定に戻す").invoke()
+    button(dlg, "キャンセル").invoke()
+    assert dlg.result is None
+
+
 def test_config_reads_old_line_spacing_in_pixels(tmp_path):
     """Ver150 までの行の間隔（画素）は、ポイントに直して読む（2026-10-26 班長決定。単位をポイントにした）。"""
     path = tmp_path / "settings.json"
@@ -2768,6 +2810,7 @@ def test_marks_switch_above_editor(window):
     syntax, formatted = window.marks_buttons["構文"], window.marks_buttons["書式付き"]
     assert window.marks_switch.master is row and window.copy_path_button.master is row
     assert window.marks_switch.pack_info()["side"] == "right"
+    assert list(window.marks_buttons) == ["書式付き", "構文"] and formatted.winfo_x() < syntax.winfo_x()    # 並びは Claude と同じ（2026-12-19）
     # 段の高さは、［パスをコピー］だけのときと変わらない（ナビゲーションの題の段とそろえているため）
     assert window.marks_switch.winfo_reqheight() <= window.copy_path_button.winfo_reqheight() + 1
     tips = {t.widget: t.text for t in window._tooltips}
@@ -3238,7 +3281,7 @@ def test_editor_context_menu(window, monkeypatch):
     # ［貼り付け］は Ctrl+V と同じ働き（仮名化した語を記号に置き換える）
     monkeypatch.setattr(clipboard, "text", lambda widget: "甲野太郎")
     menu.invoke(1)
-    assert window._line(2) == ":〔人名Ａ〕=: 準備書面（１）"
+    assert window._line(2) == ":=: 〔人名Ａ〕準備書面（１）"      # ［書式付き］では、隠した記号の中には貼らない
     window.text.edit_undo()
     assert window.raw_text() == PSEUDO
 
@@ -3964,11 +4007,11 @@ def test_navigation_follows_cursor_and_click_moves_cursor(nav_window):
     assert w._nav_current == "s1h0"
     tree.item("s1h0", open=True)
     _nav_click(w, "s1h3")
-    assert w.text.index("insert") == "12.0" and w._nav_current == "s1h3"
+    assert w.text.index("insert") in ("12.0", "12.3") and w._nav_current == "s1h3"
     # 選んでいる見出しをもう一度クリックしても、見出しの行へ動かす
     w.text.mark_set("insert", "13.1")
     _nav_click(w, "s1h3")
-    assert w.text.index("insert") == "12.0"
+    assert w.text.index("insert") in ("12.0", "12.3")
     assert w.raw_text() == NAV_TEXT                     # クリックでは文章を変えない
 
 
@@ -4054,7 +4097,7 @@ def test_navigation_drag_and_drop_moves_section(nav_window):
     w.update()
     assert w.raw_text() == (":=: 準備書面\n\n## 請求\n本文２\n\n## 当事者\n本文１\n\n### 原告\n原告の本文\n\n"
                             "### 被告\n被告の本文\n\n--: 以上\n")
-    assert w.text.index("insert") == "3.0" and [label for label, _ in _nav_labels(w)] == ["１　請求", "２　当事者"]
+    assert w.text.index("insert") in ("3.0", "3.3") and [label for label, _ in _nav_labels(w)] == ["１　請求", "２　当事者"]
     assert not w._nav_drop_line.winfo_ismapped() and w.title().startswith("＊")
     w.nav_tree.event_generate("<<Undo>>")
     assert w.raw_text() == NAV_TEXT

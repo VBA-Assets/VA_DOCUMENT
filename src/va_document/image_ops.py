@@ -105,10 +105,12 @@ class ImageMixin:
         mark = image_mark(self._line(self._cursor()[0]))
         if mark and mark[0] in self.session.images:
             self._set_image_mark(width=self._natural_width(self.session.images[mark[0]]))
+            self.remember("画像を元の大きさにする", self.on_image_natural_width)
 
     def on_image_full_width(self):
         """カーソルの行の画像の幅を、1行の字数にする（組むときに、置ける幅に収める。layout_blocks.image_size）。"""
         self._set_image_mark(width=self.session.doc_type.chars_lines[0])
+        self.remember("画像を本文の幅いっぱいにする", self.on_image_full_width)
 
     def insert_pictures(self, pictures):
         """画像を文書に加え、カーソルのある行の次（カーソルの行が空ならその行。表の中なら表の後）に、1つずつ

@@ -140,19 +140,25 @@ class TableCellMixin:
         seps = cell_separators(self._line(n))
         self._go(n, self._cell_cursor(n, seps[k + 1], seps[k + 2]))
         self.text.focus_set()
+        self.remember("右に列を足す", self.on_table_column)
 
-    def on_table_double(self):
-        """区切りの行の - と = を入れ替える（見出しの下の線の1重・2重。: の配置は変えない）。Ctrl+Z 1回で戻せる。"""
+    def on_table_double(self, double=None):
+        """区切りの行の - と = を入れ替える（見出しの下の線の1重・2重。: の配置は変えない）。double があれば、真なら2重線に、
+        偽なら1重線にする（F4 で繰り返すとき）。Ctrl+Z 1回で戻せる。"""
         span = self._table_range(self._cursor()[0])
         if not span:
             return
         n = span[0] + 1
         line = self._line(n)
-        new = line.replace("=", "-") if parse_separator(line)[1] else line.replace("-", "=")
-        with undoable(self.text):
-            self.text.delete(f"{n}.0", f"{n}.end")
-            self.text.insert(f"{n}.0", new)
+        if double is None:
+            double = not parse_separator(line)[1]
+        new = line.replace("-", "=") if double else line.replace("=", "-")
+        if new != line:
+            with undoable(self.text):
+                self.text.delete(f"{n}.0", f"{n}.end")
+                self.text.insert(f"{n}.0", new)
         self.text.focus_set()
+        self.remember("見出しの下を2重線にする" if double else "見出しの下を1重線に戻す", self.on_table_double, double)
 
     def on_table_fix_widths(self):
         """区切りの行のすべての列に、今の幅の字数を {字数} で書き入れる（後は数字を直すだけで済むように。入力の画面は
@@ -167,12 +173,14 @@ class TableCellMixin:
             return
         self._set_column_widths(span[0] + 1, m.ts.column_chars(piece))
         self.status.configure(text="列の幅を固定しました。表の2行目の {字数} を直すと、列の幅が変わります。")
+        self.remember("列の幅を固定する", self.on_table_fix_widths)
 
     def on_table_auto_widths(self):
         """区切りの行の {字数} をすべて外す。Ctrl+Z 1回で戻せる。"""
         span = self._table_range(self._cursor()[0])
         if span:
             self._set_column_widths(span[0] + 1, [])
+            self.remember("列の幅を自動に戻す", self.on_table_auto_widths)
 
     def _set_column_widths(self, n, chars):
         insert = self.text.index("insert")
@@ -238,8 +246,7 @@ class TableCellMixin:
         if lines is None:
             return False
         with undoable(self.text):
-            if self._sel_range():
-                self.text.delete("sel.first", "sel.last")
+            self._ready_to_paste("\n".join(lines))
             first = self._insert_block(lines)
         n = first + len(lines) - 1
         self._go(n, len(self._line(n)))
@@ -311,18 +318,25 @@ class TableCellMixin:
             start += 1
         return pos, start, end, m
 
-    def _align_cells(self, cells, mark):
-        """セルの先頭の配置の記号を付け替える。すべてのセルが既にその記号なら外す。"""
+    def _align_cells(self, cells, mark, release=None):
+        """セルの先頭の配置の記号を付け替える。すべてのセルが既にその記号なら外す。release があれば、付け外しを切り替えず、真なら
+        （その記号のあるセルから）外すだけ、偽なら付けるだけにする。外したか（セルがなければ None）を返す。"""
+        def has(cell):
+            m = self._cell_content(*cell)[3]
+            return bool(m) and m.group(2).strip() == mark.strip()
         if not cells:
-            return
-        found = [self._cell_content(n, s, e)[3] for n, s, e in cells]
-        release = all(m and m.group(2).strip() == mark.strip() for m in found)
+            return None
+        if release is None:
+            release = all(has(c) for c in cells)
+        elif release:
+            cells = [c for c in cells if has(c)]
         for n, s, e in sorted(cells, reverse=True):          # 右・下のセルから（前の位置がずれないように）
             pos, _, _, m = self._cell_content(n, s, e)
             if m:
                 self.text.delete(f"{n}.{m.start(2)}", f"{n}.{m.end(2)}")
             if not release:
                 self.text.insert(f"{n}.{pos}", mark)
+        return release
 
     def _clear_columns(self, columns):
         """区切りの行のセルの : を外し、列の配置を標準（---）に戻す（Ctrl+J。- と = の種類と数、{字数} は変えない）。"""
@@ -334,18 +348,25 @@ class TableCellMixin:
                 self.text.delete(f"{n}.{start}", f"{n}.{start + len(core)}")
                 self.text.insert(f"{n}.{start}", core.strip(":"))
 
-    def _align_columns(self, columns, mark):
+    def _align_columns(self, columns, mark, release=None):
         """区切りの行のセルの : を付け替える（左は :---、中央は :---:、右は ---:）。すべての列が既にその配置なら、
-        標準の左（---）に戻す。- と = の種類と数は変えない（2重線の設定は変わらない）。"""
+        標準の左（---）に戻す。- と = の種類と数は変えない（2重線の設定は変わらない）。release と返す値は _align_cells と同じ。"""
         if not columns:
-            return
+            return None
         want = {LEFT_MARK: (True, False), CENTER_MARK: (True, True), RIGHT_MARK: (False, True)}[mark]
 
         def parts(n, s, e):
             cell = self.text.get(f"{n}.{s + 1}", f"{n}.{e}")
             lead = len(cell) - len(cell.lstrip(" 　"))
             return s + 1 + lead, SEP_COLUMN_RE.search(cell).group(1)      # 後ろの {字数} は変えない
-        release = all((parts(*c)[1].startswith(":"), parts(*c)[1].endswith(":")) == want for c in columns)
+
+        def has(column):
+            core = parts(*column)[1]
+            return (core.startswith(":"), core.endswith(":")) == want
+        if release is None:
+            release = all(has(c) for c in columns)
+        elif release:
+            columns = [c for c in columns if has(c)]
         for n, s, e in sorted(columns, reverse=True):
             start, core = parts(n, s, e)
             body = core.strip(":")
@@ -354,3 +375,4 @@ class TableCellMixin:
             if new != core:
                 self.text.delete(f"{n}.{start}", f"{n}.{start + len(core)}")
                 self.text.insert(f"{n}.{start}", new)
+        return release

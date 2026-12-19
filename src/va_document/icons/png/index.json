@@ -4,7 +4,6 @@
   "chevron_double_down",
   "chevron_double_up",
   "clipboard_paste",
-  "code",
   "copy",
   "document_copy",
   "document_dismiss",
@@ -12,7 +11,6 @@
   "document_header",
   "document_page_break",
   "document_title",
-  "eye",
   "folder_open",
   "highlight",
   "image",
@@ -35,14 +33,15 @@
   "text_first_line",
   "text_header_2",
   "text_indent_increase",
-  "text_number_list_ltr"
+  "text_number_list_ltr",
+  "view_formatted",
+  "view_syntax"
  ],
  "disabled": [
   "arrow_swap",
   "chevron_double_down",
   "chevron_double_up",
   "clipboard_paste",
-  "code",
   "copy",
   "document_copy",
   "document_dismiss",
@@ -50,7 +49,6 @@
   "document_header",
   "document_page_break",
   "document_title",
-  "eye",
   "folder_open",
   "highlight",
   "image",
@@ -73,7 +71,9 @@
   "text_first_line",
   "text_header_2",
   "text_indent_increase",
-  "text_number_list_ltr"
+  "text_number_list_ltr",
+  "view_formatted",
+  "view_syntax"
  ],
  "large": [
   "folder_open",

@@ -108,6 +108,7 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
         if selected is not None:
             clamp = lambda p: (min(p[0], sheet.table.rows - 1), min(p[1], sheet.table.cols - 1))
             self.grid.sel.set(*map(clamp, selected))
+            self.grid.redraw_selection()    # 枠と見出しの色も、戻した所に合わせる（2026-12-19）
             self.grid.see(*self.grid.cursor)
         self.font_size_box.set(format_number(sheet.table.font_size))
         self.orientation_box.set(ORIENTATION_LABELS[sheet.orientation])
@@ -155,8 +156,10 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
         m.add_command(label="貼り付け", command=self.on_paste_cells, accelerator="Ctrl+V")
         m.add_separator()
         m.add_command(label="行を挿入", command=lambda: self.on_insert("row"))
+        m.add_command(label="下に行を追加", command=lambda: self.on_insert("row", after=True))
         m.add_command(label="行を削除", command=lambda: self.on_delete_lines("row"))
         m.add_command(label="列を挿入", command=lambda: self.on_insert("col"))
+        m.add_command(label="右に列を追加", command=lambda: self.on_insert("col", after=True))
         m.add_command(label="列を削除", command=lambda: self.on_delete_lines("col"))
         m.add_separator()
         m.add_command(label="図を挿入…", command=self.on_image)
@@ -248,6 +251,7 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
         orients = {v: k for k, v in ORIENTATION_LABELS.items()}
         self.grid.commit_edit()
         self.session.sheet.orientation = orients[self.orientation_box.get()]
+        self._remember_box("向き", self.orientation_box, self.on_orientation)
         self.win._update_title()
         self.grid.redraw()
         self.win.refresh()
@@ -270,6 +274,8 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
             setattr(s, attr, int(v))
             _, _, _, _, _, scale, across, down = page_plan(s, self.settings)
             self.changed(f"このシートは、横 {len(across)} × 縦 {len(down)} ページになります（大きさ {round(scale * 100)}%）。")
+            self.win.remember(f"{'横' if box is self.pages_wide_box else '縦'}のページ数「{int(v)}」", self._repeat_choice,
+                              box, str(int(v)), lambda: self.on_pages(attr))
         box.set(str(int(v)))
         if event is not None and event.type != tk.EventType.FocusOut:
             self.grid.body.focus_set()
@@ -293,10 +299,15 @@ class TablePane(RibbonMixin, PreviewMixin, TableMixin, FormatMixin, CopyMixin, F
             s.font_size = v
             self.changed(f"このシートの字の大きさを {format_number(v)} ポイントにしました。")
             self.grid._fit_ime(self.grid.body)
+            self._remember_box("字の大きさ", self.font_size_box, self.on_font_size)
         self.font_size_box.set(format_number(v))
         if event is not None and event.type != tk.EventType.FocusOut:
             self.grid.body.focus_set()
         return "break"
+
+    def _remember_box(self, label, box, command):
+        """リボンの欄 box で決めた、シートごとの設定を、F4 でほかのシートに繰り返せるように覚える。"""
+        self.win.remember(f"{label}「{box.get()}」", self._repeat_choice, box, box.get(), command)
 
     def zoom_by(self, step):
         """倍率を、選べる値の1つ上（step=1）・1つ下（step=-1）にする（Ctrl＋ホイール）。"""

@@ -196,6 +196,7 @@ class GridInput:
                 self.host.begin_change()
                 sizes[:] = new
                 self.host.changed()
+                self.host.remember_line_size(ax, new[k])
             return
         self.host.selection_changed()
         if self.pen:
@@ -246,8 +247,7 @@ class GridInput:
             # 字を打って入力欄を開いたとき、IME で確定した字は、まとめて表に届く（最初の字で入力欄を開いても、残りの字は
             # 表に届く）。残りの字を入力欄に入れる（入れないと、最初の1字しか入らない。2026-11-28 班長の指摘）
             if _typed_char(event):
-                self.editor.insert("insert", event.char)
-                self.editor.see("insert")
+                self.cell_edit.insert_char(event.char)
                 return "break"
             return None
         key, state = event.keysym, event.state

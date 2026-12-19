@@ -4,7 +4,7 @@
   強調表示は current_line.py、表の挿入と表のセルは table_ops.py）、確認表示（preview.py）、
   ファイルの操作（file_ops.py：開く・保存・閉じる・印刷）、AI 連携（ai_ops.py：仮名化・コピー・取り込み）、
   ナビゲーション（navigation.py：シートと見出しの一覧。見出しの範囲の操作は outline.py）、欄の並びと幅（panes.py：ナビゲーション・
-  プレビューを出す・隠す）、シートの切り替え・追加・削除（sheet_ops.py）。
+  プレビューを出す・隠す）、シートの切り替え・追加・削除（sheet_ops.py）、直前の設定の繰り返し（repeat.py：F4）。
 ・文書はシート（テキスト・テーブル）の並びで、右の編集の欄・リボンは、今のシートの種類で替わる。テーブルの欄は table/pane.py
   （Ver500）。「エディター」は、テキストのシートの入力欄のこと。
 ・エディターは常に仮名（記号）で表示し、実名は確認表示で見る（2026-10-24 班長決定）。
@@ -33,6 +33,7 @@ from .icons import IconSet
 from .navigation import NavigationMixin
 from .panes import EDITOR_MIN_WIDTH, LIST_ROWS, PREVIEW_DEFAULT_WIDTH, PaneMixin
 from .preview import PREVIEW_SCROLL_STEP, PreviewMixin
+from .repeat import RepeatMixin
 from .session import Session
 from .sheet_ops import SheetMixin
 from .table import syntax
@@ -95,9 +96,11 @@ def window_icon_path():
     return base / "assets" / "VA_Document.ico"
 
 
-class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin, PaneMixin, tk.Tk):
+class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, AiMixin, NavigationMixin, PaneMixin,
+                 RepeatMixin, tk.Tk):
     """メインの画面。エディターの操作（editor_ops）・確認表示（preview）・ファイルの操作（file_ops）・
-    AI 連携（ai_ops）・ナビゲーション（navigation）・欄の並びと幅（panes）・シート（sheet_ops）の部品を混ぜて使う。"""
+    AI 連携（ai_ops）・ナビゲーション（navigation）・欄の並びと幅（panes）・シート（sheet_ops）・
+    直前の設定の繰り返し（repeat）の部品を混ぜて使う。"""
 
     def __init__(self, cfg=None, open_path=None):
         super().__init__()
@@ -244,6 +247,12 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         # 蛍光ペンは Word と同じ Ctrl+Alt+H（Ctrl+H の置換より細かい指定なので、こちらが先に効く）
         for k in ("h", "H"):
             self.bind(f"<Control-Alt-Key-{k}>", lambda e: (self.dispatch("on_highlight"), "break")[1])
+        self.bind("<Key-F4>", self._on_repeat_key)      # 直前の設定の繰り返し（Excel と同じ。2026-12-19 班長指示）
+        # テーブルの Ctrl+Shift+V は、字だけを貼る（2026-12-19 班長指示）。テキストの分は _bind_editor_keys
+        for mod in self._key_mods():
+            for k in ("v", "V"):
+                self.bind(f"<{mod}-Shift-Key-{k}>",
+                          lambda e: "break" if self.table_active() and pane.on_paste_cells_plain() else None)
         for seq in ("<Control-Shift-Key-N>", "<Control-Shift-Key-n>"):
             self.bind(seq, lambda e: None if self.table_active() else (self.on_plain(), "break")[1])
 
@@ -352,15 +361,15 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self._vamd_name_text = ""
         self._vamd_name_tip = tooltip.Tooltip(self.doc_id_label, "")       # 省いたときだけ、名前の全体を出す
         name_row.bind("<Configure>", lambda e: self._fit_vamd_name(), add="+")
-        # 行の右端に、エディターの表示の切り替え［構文］［書式付き］（メモ帳の表示の切り替えにならう。エディターだけに効く
+        # 行の右端に、エディターの表示の切り替え［書式付き］［構文］（メモ帳の表示の切り替えにならう。エディターだけに効く
         # 操作なので、エディターの上に置く。2026-12-06 班長指示。それまではリボンの「表示」の組の［マークダウン］のチェック
         # だった）。［構文］は記号をすべて出し、［書式付き］は記号を隠して書式を当てる（marks_view.py）。この PC の設定に覚える。
-        # 右端から置き、名前が長いときに押し出されないようにする
+        # 右端から置き、名前が長いときに押し出されないようにする。並びは、Claude と同じく［書式付き］を左にする（2026-12-19 班長指示）
         self.marks_var = tk.BooleanVar(value=self.cfg.show_marks)
         self.marks_switch = switch = ttk.Frame(name_row)
         switch.pack(side="right", pady=(0, 4))
         self.marks_buttons = {}
-        for text, value in (("構文", True), ("書式付き", False)):
+        for text, value in (("書式付き", False), ("構文", True)):
             b = ttk.Radiobutton(switch, text=text, value=value, variable=self.marks_var, style=theme.SEGMENT_STYLE,
                                 command=self.on_toggle_marks, takefocus=False)
             b.pack(side="left")

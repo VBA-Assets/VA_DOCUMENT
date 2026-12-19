@@ -18,7 +18,7 @@ from .table.dialogs import NameDialog
 
 # シートごとに入れ替える、テキストの入力欄と、その画面の状態
 EDITOR_STATE = ("text", "_editor_box", "editor_menu", "_undo_steps", "_redo_steps", "_current_line_at", "_pen", "_views",
-                "_view_lines", "_revealed", "_margin_tags", "_number_labels")
+                "_view_lines", "formatted", "_margin_tags", "_number_labels")
 
 
 class SheetMixin:

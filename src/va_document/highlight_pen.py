@@ -46,9 +46,13 @@ class PenMixin:
             self.set_pen(False)
             return
         if self.text.tag_ranges("sel"):
-            self._toggle_wrap("==")
+            self._wrap_highlight()
             return
         self.set_pen(True)
+
+    def _wrap_highlight(self, release=None):
+        """選んだ字に蛍光ペンを付ける・外す。F4 で繰り返せるように覚える（release は editor_ops.on_bold と同じ）。"""
+        self.remember_toggle("蛍光ペン", self._toggle_wrap("==", release), self._wrap_highlight)
 
     def set_pen(self, on):
         """蛍光ペンの状態にする（on が偽なら、やめる）。"""
@@ -58,8 +62,6 @@ class PenMixin:
         self.text.configure(cursor=PEN_CURSOR if on else TEXT_CURSOR)
         self.highlight_button.state(["pressed"] if on else ["!pressed"])
         self.status.configure(text=PEN_STATUS if on else "")
-        # ［マークダウン］を外しているとき：蛍光ペンの状態では、カーソルの行の記号も隠す（字を直していないので）。やめたら出す
-        self._sync_marks_view()
         if on:
             self.text.focus_set()
 
@@ -67,7 +69,7 @@ class PenMixin:
         """蛍光ペンの状態で、マウスで選び終えたとき：選んだ字に付け（外し）、選んだ印を消して、黄色の地を見せる。"""
         if not self._pen or not self.text.tag_ranges("sel"):
             return None
-        self._toggle_wrap("==")
+        self._wrap_highlight()
         try:
             end = self.text.index("sel.last")
         except tk.TclError:

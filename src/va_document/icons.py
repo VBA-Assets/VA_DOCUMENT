@@ -42,8 +42,10 @@ BUTTON_ICONS = {
     # ナビゲーションの題の右のボタン。chevron_double_down・chevron_double_up は自作（Fluent の chevron_down・chevron_up の
     # 形を2つ重ねたもの。2026-11-24）
     "展開": "chevron_double_down", "折りたたむ": "chevron_double_up",
-    # エディターの表示の切り替え。code・eye は自作（Claude Code のエディターの切り替えにならった線画。code は面のない形なので、塗りつぶし版も同じ線。2026-12-14）
-    "構文": "code", "書式付き": "eye",
+    # 編集の欄の表示の切り替え。どちらも自作で、同じ枠の中に、見出しと本文の行・マークダウンの「#」を描いて対にする（Stack Overflow の
+    # 入力欄の切り替えにならった。2026-12-19 班長決定。それまでの目のアイコンは、見るだけで編集できないように見えた）。
+    # 小さい枠の中の線が見えにくくなるので、塗りつぶし版（薄い青）は置かず、線だけの白黒にする（同日 班長指示）
+    "書式付き": "view_formatted", "構文": "view_syntax",
     # テーブルのボタン（drawn_icons.py で描く。2026-11-28 班長指示）
     "罫線": "border_all", "右へ引く": "connect_right", "下へ引く": "connect_down",
     "図": "image",      # テキストの［画像］と同じアイコン（2026-12-06）

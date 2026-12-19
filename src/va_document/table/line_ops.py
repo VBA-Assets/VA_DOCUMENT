@@ -28,6 +28,7 @@ class LineMixin:
         if isinstance(mode, tuple):
             self.on_diagonal(command, mode)
             return
+        self.win.remember(f"罫線「{command}」", self.on_border, command)
         s = self.current_sheet
         before = (dict(s.hlines), dict(s.vlines), list(s.diagonals))
         trial = Sheet(col_widths=list(s.col_widths), row_heights=list(s.row_heights), hlines=dict(s.hlines),
@@ -49,6 +50,7 @@ class LineMixin:
                 self.begin_change()
                 k.kind = self.line_kind.get()
                 self.changed()
+            self.win.remember(f"線の種類「{k.kind}」", self._repeat_choice, self.line_kind, k.kind, self.on_line_kind)
         self.grid.body.focus_set()
 
     # ---------- コネクタ（家系図の線。VAコネクトと同じ引き方） ----------
@@ -77,17 +79,23 @@ class LineMixin:
         self.cross_var.set(False)       # ［×を付ける］は、引いた線だけに効かせ、毎回外す（2026-12-05 班長指示）
         g.sel.select_connector(len(s.connectors) - 1)
         self.changed(f"{range_address(*start)} から {range_address(*end)} へ線を引きました（Delete で削除できます）。")
+        self.win.remember(f"{direction}引く線", self.on_connect, direction)    # 引き方は、そのときのリボンの選び方による
 
     # ---------- 斜線（2026-12-05 班長指示） ----------
 
-    def on_diagonal(self, command, ways):
+    def on_diagonal(self, command, ways, release=None):
         """［罫線］のメニューの［右下がり斜線］［右上がり斜線］：選んだ範囲（Ctrl で足した範囲も、範囲ごと）の全体の
         対角に斜線を引く（家系図で亡くなった人の箱。2026-12-05 班長指示）。選んだ範囲にその斜線があれば、引かずに消す
-        （同じ項目で消せるように。Sheet.toggle_diagonals）。"""
+        （同じ項目で消せるように。Sheet.toggle_diagonals。release は、その remove）。"""
         self.grid.commit_edit()
         if self.filtered_refuse("斜線を引くことは"):
             return
         s = self.current_sheet
+        before = set(s.diagonals)
         self.begin_change()
-        drawn = s.toggle_diagonals(self.grid.ranges(), ways)
+        drawn = s.toggle_diagonals(self.grid.ranges(), ways, release)
+        self.win.remember_toggle(f"罫線「{command}」", not drawn, self.on_diagonal, command, ways)
+        if set(s.diagonals) == before:      # F4 で、ないものを消す・あるものを引くとき
+            self.drop_change()
+            return
         self.changed(f"［{command}］を引きました（もう一度選ぶと消せます）。" if drawn else f"［{command}］を消しました。")

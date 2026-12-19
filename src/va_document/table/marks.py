@@ -214,9 +214,13 @@ def set_align(text, field, mark):
     return text if alignment(text)[0 if field == "align" else 1] == mark else join_lead(split_lead(text), **{field: mark})
 
 
-def toggle_indent(text):
+def toggle_indent(text, release=None):
+    """インデントを付ける・外す。release があれば、付け外しを切り替えず、真なら外すだけ、偽なら付けるだけにする（F4 で直前の
+    設定を繰り返すとき。下の toggle_・…_selection も同じ）。"""
     lead = split_lead(text)
-    return join_lead(lead, indent=0 if lead.indent else 1)
+    if release is None:
+        release = bool(lead.indent)
+    return join_lead(lead, indent=0 if release else lead.indent or 1)
 
 
 def _wrapped(body, mark):
@@ -228,47 +232,55 @@ def _marked(body, mark):
     return _wrapped(body, mark) and not (mark == "*" and _wrapped(body, "**") and not _wrapped(body, "***"))
 
 
-def _toggle(text, marked, add, strip):
+def _toggle(text, marked, add, strip, release=None):
     """セルの字全体（行頭の記号の後ろ。図の記号と改行で分けた、それぞれの字）に記号を add(字) で付ける。どの字にも付いていれば
     （marked(字)）、strip(字) で外す。"""
     lead = split_lead(text)
     parts = _segments(lead.body)
-    if all(marked(t) for t, is_text in parts if is_text):
-        change = strip
+    if release is None:
+        release = all(marked(t) for t, is_text in parts if is_text)
+    if release:
+        change = lambda t: strip(t) if marked(t) else t
     else:
         change = lambda t: t if marked(t) else add(t)
     return join_lead(lead, body="".join(change(t) if is_text else t for t, is_text in parts))
 
 
-def toggle_wrap(text, mark):
+def toggle_wrap(text, mark, release=None):
     """セルの字全体（行頭の記号の後ろ）を mark（** * ==）で囲む。すでに囲んであれば外す。空のセルは変えない。"""
-    return _toggle(text, lambda t: _marked(t, mark), lambda t: mark + t + mark, lambda t: t[len(mark):-len(mark)])
+    return _toggle(text, lambda t: _marked(t, mark), lambda t: mark + t + mark, lambda t: t[len(mark):-len(mark)],
+                   release)
 
 
-def toggle_distribute(text):
+def toggle_distribute(text, release=None):
     """セルの字全体を均等割付にする（[語]{字数}。字数は字の数。もう一度押すと外す）。"""
     return _toggle(text, _DISTRIBUTED_RE.fullmatch, lambda t: f"[{t}]{{{len(plain(t))}}}",
-                   lambda t: _DISTRIBUTED_RE.fullmatch(t).group(1))
+                   lambda t: _DISTRIBUTED_RE.fullmatch(t).group(1), release)
 
 
-def wrap_selection(text, start, end, mark):
+def wrap_selection(text, start, end, mark, release=None):
     """字の start〜end（選んだ所）を mark で囲む。すでに囲んであれば外す（VA Document のエディターと同じ）。"""
     sel = text[start:end]
     if not sel:
         return text, start, end
     before, after = text[:start], text[end:]
-    if before.endswith(mark) and after.startswith(mark):
+    outside, inside = before.endswith(mark) and after.startswith(mark), _wrapped(sel, mark)
+    if release is not None and release != (outside or inside):
+        return text, start, end
+    if outside:
         return before[:-len(mark)] + sel + after[len(mark):], start - len(mark), end - len(mark)
-    if _wrapped(sel, mark):
+    if inside:
         inner = sel[len(mark):-len(mark)]
         return before + inner + after, start, start + len(inner)
     return before + mark + sel + mark + after, start, end + 2 * len(mark)
 
 
-def distribute_selection(text, start, end):
+def distribute_selection(text, start, end, release=None):
     """字の start〜end（選んだ所）を均等割付にする。すでに均等割付なら外す。"""
     sel = text[start:end]
     m = _DISTRIBUTED_RE.fullmatch(sel)
+    if release is not None and release != bool(m):
+        return text, start, end
     if m:
         inner = m.group(1)
         return text[:start] + inner + text[end:], start, start + len(inner)

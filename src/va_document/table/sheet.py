@@ -226,13 +226,14 @@ class Sheet(SheetLines):
 
     # ---------- 行・列の挿入と削除 ----------
 
-    def insert_rows(self, at, n=1):
-        """at 行目の前に n 行を入れ、入れた数を返す（入れた行の高さは、at 行目と同じ。上限を超える分は入れない）。"""
-        return self._insert(at, n, True)
+    def insert_rows(self, at, n=1, like=None):
+        """at 行目の前に n 行を入れ、入れた数を返す（入れた行の高さは、like 行目〔省けば at 行目〕と同じ。上限を超える分は
+        入れない）。"""
+        return self._insert(at, n, True, like)
 
-    def insert_cols(self, at, n=1):
+    def insert_cols(self, at, n=1, like=None):
         """at 列目の前に n 列を入れ、入れた数を返す（insert_rows と同じ）。"""
-        return self._insert(at, n, False)
+        return self._insert(at, n, False, like)
 
     def delete_rows(self, at, n=1):
         """at 行目から n 行を消し、消した数を返す（その行の字・罫線を消す。コネクタは、始点か終点の範囲の行がすべて消えたら
@@ -248,14 +249,15 @@ class Sheet(SheetLines):
         self.insert_rows(self.rows, rows - self.rows)
         self.insert_cols(self.cols, cols - self.cols)
 
-    def _insert(self, at, n, rows):
+    def _insert(self, at, n, rows, like=None):
         sizes, limit, default = ((self.row_heights, MAX_ROWS, DEFAULT_ROW_MM) if rows
                                  else (self.col_widths, MAX_COLS, DEFAULT_COL_MM))
         n = min(n, limit - len(sizes))
         if n <= 0:
             return 0
         images = self.images
-        sizes[at:at] = [sizes[min(at, len(sizes) - 1)] if sizes else default] * n
+        like = min(at, len(sizes) - 1) if like is None else like
+        sizes[at:at] = [sizes[like] if sizes else default] * n
         self._shift(images, at, n, rows)
         return n
 

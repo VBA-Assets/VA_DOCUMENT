@@ -3,7 +3,7 @@
 ・SheetLines は、シート（sheet.Sheet）の、線の部分。線そのもの（hlines・vlines・diagonals・connectors）と、列の幅・行の高さは Sheet が持つ。
 ・線の持ち方は、sheet.py の初めの説明のとおり。画面と PDF での線の太さと形は lines.py。
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .cells import contains, move_box, overlaps, shift_box
 
@@ -145,6 +145,18 @@ def path_middle(points):
     return points[-1]
 
 
+@dataclass
+class CopiedLines:
+    """コピーした範囲の罫線・斜線・コネクタ（SheetLines.copy_lines）。行・列の番号は、範囲の左上のセルから数える。"""
+    hlines: dict
+    vlines: dict
+    diagonals: list
+    connectors: list
+
+    def __bool__(self):
+        return bool(self.hlines or self.vlines or self.diagonals or self.connectors)
+
+
 class SheetLines:
 
     # ---------- 罫線 ----------
@@ -191,8 +203,16 @@ class SheetLines:
         return True
 
     def _take_borders(self, box):
-        """範囲 box の罫線を外し、外した（範囲と一緒に動かす）罫線を ({(行, 列): 種類}, {(行, 列): 種類}) で返す。端の辺は、外側の
-        箱の辺でもあれば残し（隣の箱が欠けないように）、外側の箱だけの辺なら動かさない。"""
+        """範囲 box の罫線を外し、外した（範囲と一緒に動かす）罫線を返す（_borders_of と同じ形）。"""
+        taken, gone = self._borders_of(box)
+        for lines, key in gone:             # 見分けが済んでから外す
+            del lines[key]
+        return taken
+
+    def _borders_of(self, box):
+        """範囲 box と一緒に動かす・写す罫線 ({(行, 列): 種類}, {(行, 列): 種類}) と、範囲を動かすときに外す罫線 [(hlines か
+        vlines, (行, 列))]。端の辺は、外側の箱の辺でもあれば外さず（隣の箱が欠けないように）、外側の箱だけの辺なら動かさない・
+        写さない。"""
         r1, c1, r2, c2 = box
         taken, gone = ({}, {}), []
         for rows, lines, first, last, at in ((True, self.hlines, r1, r2 + 1, range(c1, c2 + 1)),
@@ -207,9 +227,55 @@ class SheetLines:
                         taken[0 if rows else 1][key] = lines[key]
                     if not outside:
                         gone.append((lines, key))
-        for lines, key in gone:             # 見分けが済んでから外す
-            del lines[key]
-        return taken
+        return taken, gone
+
+    def copy_lines(self, box, rows):
+        """範囲 box の罫線・斜線・コネクタの写し（CopiedLines）。rows は、範囲の中の写す行（フィルタで隠れた行を除いたもの）。端の辺は、
+        切り取りと同じ見分け方で、外側の箱だけの辺なら写さない。斜線は範囲の全体、コネクタは始点・終点の両方の範囲の全体が box に
+        あるものだけを写す（Excel と同じ。2026-12-19 班長指示「コネクタや罫線もコピー＆ペースト」）。"""
+        (across, down), _ = self._borders_of(box)
+        at, left = {r: i for i, r in enumerate(rows)}, box[1]
+        hlines = {}
+        for i, r in enumerate(rows):        # 間の行が隠れているときは、上の行の下の辺より、下の行の上の辺を先にする
+            for c in range(box[1], box[3] + 1):
+                for key, new in (((r, c), (i, c - left)), ((r + 1, c), (i + 1, c - left))):
+                    if key in across:
+                        hlines[new] = across[key]
+
+        def inside(b):
+            """範囲 b を、写した後の番号にする。b の全体が box になければ（行がすべて隠れていても）None。"""
+            kept = [at[r] for r in range(b[0], b[2] + 1) if r in at]
+            return (kept[0], b[1] - left, kept[-1], b[3] - left, *b[4:]) if kept and contains(box, b) else None
+        ends = [(k, inside(k.start), inside(k.end)) for k in self.connectors]
+        return CopiedLines(hlines, {(at[r], c - left): kind for (r, c), kind in down.items() if r in at},
+                           [d for d in map(inside, self.diagonals) if d],
+                           [_with_ends(k, start, end) for k, start, end in ends if start and end])
+
+    def paste_lines(self, copied, rows, c0, cols):
+        """写した線 copied を、行 rows（上から順。フィルタで隠れた行があれば、とびとび）・c0 列目から cols 列の所に貼る。そこにあった
+        罫線・斜線と入れ替える（切り取りの貼り付けと同じ）。コネクタは足すだけで、同じ所を結ぶ線があれば入れ替える。表に入らない
+        分は貼らない。"""
+        last = c0 + cols - 1
+        for r1, r2 in _runs(rows):
+            box = r1, c0, r2, last
+            self._take_borders(box)
+            self.diagonals = [d for d in self.diagonals if not contains(box, d)]
+        for (i, c), kind in copied.hlines.items():
+            for r in ([rows[i]] if i < len(rows) else []) + ([rows[i - 1] + 1] if 0 < i <= len(rows) else []):
+                if c < cols:
+                    self.hlines[(r, c0 + c)] = kind
+        for (i, c), kind in copied.vlines.items():
+            if i < len(rows) and c <= cols:
+                self.vlines[(rows[i], c0 + c)] = kind
+
+        def placed(b):
+            return (rows[b[0]], c0 + b[1], rows[b[2]], c0 + b[3], *b[4:]) if b[2] < len(rows) and b[3] < cols else None
+        self.diagonals += [d for d in map(placed, copied.diagonals) if d]
+        for k in copied.connectors:
+            start, end = placed(k.start), placed(k.end)
+            if start and end:
+                self.connectors = [x for x in self.connectors if (x.start, x.end) != (start, end)]
+                self.connectors.append(_with_ends(k, start, end))
 
     def _move_lines(self, box, to, dr, dc):
         """範囲 box の罫線・斜線・コネクタを、シート to の、下へ dr 行・右へ dc 列の所へ移す（move_range から呼ぶ。移し方と戻り値は
@@ -279,19 +345,39 @@ class SheetLines:
         x1, y1, x2, y2 = self.range_box(*d[:4])
         return [(x1, y1), (x2, y2)] if d[4] == DIAG_DOWN else [(x1, y2), (x2, y1)]
 
-    def toggle_diagonals(self, boxes, ways):
+    def toggle_diagonals(self, boxes, ways, remove=None):
         """範囲ごとに、ways の向きの斜線を引く（ways が両方の向きなら×）。選んだ範囲のどれにも、ways のどの向きにも、かかる
         斜線がすでにあれば、引かずに、かかる ways の向きの斜線を消す（同じ項目で消せるように。箱の中の1つのセルを選んでも
         消える）。そうでなければ、かかる ways の向きの斜線を消してから引く（右下がりだけの箱に×を選べば、×にする）。
-        引いたら True、消したら False を返す。"""
+        remove があれば、切り替えず、真なら消すだけ、偽なら引くだけにする（F4 で繰り返すとき）。引いたら True、消したら False を
+        返す。"""
         boxes = list(dict.fromkeys(tuple(b) for b in boxes))
         hit = lambda d: d[4] in ways and any(overlaps(d, b) for b in boxes)
-        covered = all(any(d[4] == w and overlaps(d, b) for d in self.diagonals) for b in boxes for w in ways)
+        if remove is None:
+            remove = all(any(d[4] == w and overlaps(d, b) for d in self.diagonals) for b in boxes for w in ways)
         self.diagonals = [d for d in self.diagonals if not hit(d)]
-        if covered:
+        if remove:
             return False
         self.diagonals += [b + (w,) for b in boxes for w in ways]
         return True
+
+
+def _with_ends(k, start, end):
+    """コネクタ k と同じ種類・引き方で、始点・終点の範囲が start・end のもの。"""
+    new = replace(k)
+    new.start, new.end = start, end
+    return new
+
+
+def _runs(rows):
+    """小さい順の行の番号を、続いている所ごとの (始め, 終わり) にする。"""
+    runs = []
+    for r in rows:
+        if runs and runs[-1][1] == r - 1:
+            runs[-1][1] = r
+        else:
+            runs.append([r, r])
+    return runs
 
 
 def _turned(box):

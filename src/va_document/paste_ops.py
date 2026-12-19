@@ -6,8 +6,6 @@
   表として（table_ops）貼る。
 ・画像は images で作り直して入れる（image_ops.insert_pictures）。ファイルのパスは字として貼らない（2026-12-06）。
 """
-import tkinter as tk
-
 from . import clipboard, html_paste
 from .document import is_table_line
 from .undo import undoable
@@ -27,7 +25,7 @@ class PasteMixin:
         clip = content.text
         if self.paste_html(clip) or self.paste_table(clip):
             return "break"
-        if not self.session.dictionary.spans(clip):
+        if not self.session.dictionary.spans(clip) and (self.marks_shown() or self.formatted.plain()):
             return None
         self._paste_text(clip)
         return "break"
@@ -65,8 +63,7 @@ class PasteMixin:
         if lines is None:
             return False
         with undoable(self.text):
-            if self._sel_range():
-                self.text.delete("sel.first", "sel.last")
+            self._ready_to_paste("\n".join(lines))
             if any(is_table_line(line) for line in lines):
                 first = self._insert_block(lines)
                 self.text.mark_set("insert", f"{first + len(lines) - 1}.end")
@@ -76,15 +73,20 @@ class PasteMixin:
         self.status.configure(text="書式を記号にして貼りました。Ctrl+Z で戻し、Ctrl+Shift+V で字のまま貼れます。")
         return True
 
+    def _ready_to_paste(self, new):
+        """選んだ字を消し、new を入れる所にカーソルを置く（［書式付き］では、隠した記号を壊さない所に。formatted_edit）。"""
+        if not self.marks_shown():
+            self.formatted.ready_to_insert(new)
+        elif self._sel_range():
+            self.text.delete("sel.first", "sel.last")
+
     def _paste_text(self, clip):
         """クリップボードの字を、仮名化した語を記号に置き換えて貼る。"""
         spans = self.session.dictionary.spans(clip)
         with undoable(self.text):
-            try:
-                self.text.delete("sel.first", "sel.last")
-            except tk.TclError:
-                pass
-            self.text.insert("insert", self.session.dictionary.pseudonymize(clip))
+            new = self.session.dictionary.pseudonymize(clip)
+            self._ready_to_paste(new)
+            self.text.insert("insert", new)
         self.text.see("insert")
         if spans:
             self.status.configure(text=f"貼り付けた文章の仮名化する語 {len(spans)} か所を、記号に置き換えました。")

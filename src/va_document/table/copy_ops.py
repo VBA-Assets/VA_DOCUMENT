@@ -1,7 +1,9 @@
 """コピー・切り取り・貼り付けと、上・左のセルのコピー（table_ops.py から分けた。2026-12-13 のリファクタリング）。メインの画面
 （app.MainWindow）の部品（mixin）。
 
-・クリップボードには、タブ区切りの字を置く（Excel のセルのコピーと同じ形）。コピーと貼り付けで運ぶのは、字（記号も）だけ。
+・クリップボードには、タブ区切りの字を置く（Excel のセルのコピーと同じ形）。罫線・斜線・コネクタ・折り返しは、クリップボードに
+  置かず、メモリに覚える（_copied）。Ctrl+V では、クリップボードがコピーしたときのままなら、それも一緒に貼る（2026-12-19 班長
+  指示。それまでは字だけを貼った）。Ctrl+Shift+V は、字（記号も）だけを貼る。
 ・切り取りは、貼り付けるまで表を変えない（grid.cut に覚える）。貼り付けると、罫線・線・図も一緒に移す（sheet.Sheet.move_range）。
 ・クリップボードを読む所と、何を先に見るかの決まりは clipboard.py。画像の貼り付けは image_ops.paste_picture。
 """
@@ -14,13 +16,14 @@ from .sheet import MAX_COLS, MAX_ROWS
 
 
 class CopyMixin:
+    _copied = None      # 最後にコピーした (クリップボードに置いた字, 罫線などの写し〔sheet_lines.CopiedLines〕, 折り返すセル)
 
     def _focus_is_text(self):
         w = self.focus_get()
         return w is not None and w.winfo_class() in ("Text", "TEntry", "Entry", "TSpinbox", "TCombobox")
 
     def on_copy_cells(self, cut=False):
-        """Ctrl+C・Ctrl+X：選んだ範囲の字を、クリップボードに置く。切り取りは、Excel と同じく、貼り付けるまで元の所に残し、
+        """Ctrl+C・Ctrl+X：選んだ範囲の字を、クリップボードに置く。コピーは、罫線なども覚える（_copied）。切り取りは、Excel と同じく、貼り付けるまで元の所に残し、
         破線の枠で示す（_move_cells。2026-12-13 班長指示。それまでは、切り取ると字だけがすぐ消え、罫線・線は残った）。"""
         if self._focus_is_text():
             return False
@@ -28,10 +31,13 @@ class CopyMixin:
             return True
         s = self.current_sheet
         r1, c1, r2, c2 = self.grid.selection()
-        data = "".join("\t".join(_tsv_cell(s.text(r, c)) for c in range(c1, c2 + 1)) + "\r\n" for r in s.shown_rows(r1, r2))
+        rows = s.shown_rows(r1, r2)
+        data = "".join("\t".join(_tsv_cell(s.text(r, c)) for c in range(c1, c2 + 1)) + "\r\n" for r in rows)
         self.clipboard_clear()
         self.clipboard_append(data)
         self.grid.cut = (s, (r1, c1, r2, c2), data) if cut else None
+        self._copied = None if cut else (data, s.copy_lines((r1, c1, r2, c2), rows), {
+            (i, c - c1) for i, r in enumerate(rows) for c in range(c1, c2 + 1) if (r, c) in s.wrap})
         self.grid.redraw_selection()
         self.status.configure(text="切り取りました。移す先の左上のセルを選んで、貼り付けてください（字・罫線・線・図が一緒に移ります。"
                                    "やめるときは Esc）。" if cut else "コピーしました（仮名化した語は、記号のままです）。")
@@ -71,7 +77,8 @@ class CopyMixin:
     def on_paste_cells(self):
         """Ctrl+V：クリップボードの字（Excel のセルのコピーと同じタブ区切り）を貼る。エクスプローラーでコピーしたファイル・字が
         なく画像があるときは、選んだ範囲に図として入れる（何を先に見るかは clipboard.peek）。切り取った範囲があれば、罫線・線ごと
-        移す（_move_cells。その後にほかのものをコピーしていれば、ふつうに貼る）。"""
+        移す（_move_cells。その後にほかのものをコピーしていれば、ふつうに貼る）。VA Document でコピーしたセルは、罫線・斜線・
+        コネクタ・折り返しも貼る。Excel など、ほかのアプリの字を貼るときは、貼る先の罫線などを変えない。"""
         if self._focus_is_text():
             return False
         content = clipboard.peek(self)      # 何を先に見るかの決まりは clipboard.py
@@ -85,6 +92,30 @@ class CopyMixin:
         if cut is not None and parse_tsv(cut[2]) == rows and any(x.table is cut[0] for x in self.session.sheets):
             self._move_cells(*cut[:2])
             return True
+        self._paste_rows(rows, self._copied if self._copied_is_on(content.text) else None)
+        return True
+
+    def on_paste_cells_plain(self):
+        """Ctrl+Shift+V：字だけを貼る（記号は字なので残る。貼る先の罫線・線・折り返しは変えない。2026-12-19 班長指示）。切り取った
+        範囲でも、移さずに字を写す（表を変えるので、切り取りはやめたことになる）。ファイルと図は貼らない（paste_ops.on_paste_plain と
+        同じ）。"""
+        if self._focus_is_text():           # セルの入力欄など：ふつうに貼る（Tk は、Ctrl+Shift+V では貼らない）
+            self.focus_get().event_generate("<<Paste>>")
+            return True
+        content = clipboard.peek(self)
+        if content.kind == clipboard.FILES:
+            self.status.configure(text="コピーしたファイルは、字として貼りません。画像のファイルは Ctrl+V で入れられます。")
+        elif content.kind == clipboard.TEXT:
+            self._paste_rows(parse_tsv(content.text))
+        return True
+
+    def _copied_is_on(self, text):
+        """クリップボードの字 text が、このテーブルで最後にコピーしたままか（同じ字でも、ほかのアプリがコピーしたものなら False）。"""
+        same = lambda t: t.replace("\r\n", "\n")
+        return self._copied is not None and same(self._copied[0]) == same(text) and clipboard.is_ours()
+
+    def _paste_rows(self, rows, copied=None):
+        """字の並び rows を、選んだセルを左上とする所に貼る。copied（_copied の形）があれば、罫線・線・折り返しも貼る。"""
         s = self.current_sheet
         r0, c0 = self.grid.selection()[:2]
         # 絞り込んでいるときは、見えている行に順に貼る（隠れた行は変えない）
@@ -98,13 +129,23 @@ class CopyMixin:
                 if targets[i] < s.rows and c0 + j < s.cols:
                     s.set_text(targets[i], c0 + j, self.session.dictionary.pseudonymize(text))
         self.grid.sel.set((r0, c0), (min(targets[-1], s.rows - 1), min(last_c, s.cols - 1)))
-        self.changed("貼り付けました（仮名化した語は、記号にしました）。")
-        return True
+        note = "貼り付けました（仮名化した語は、記号にしました）。"
+        if copied:
+            _, lines, wrap = copied
+            targets = [r for r in targets if r < s.rows]
+            cols = min(last_c, s.cols - 1) - c0 + 1
+            s.paste_lines(lines, targets, c0, cols)
+            for i, r in enumerate(targets):
+                for j in range(cols):
+                    (s.wrap.add if (i, j) in wrap else s.wrap.discard)((r, c0 + j))
+            if lines:
+                note = "罫線・線も一緒に貼り付けました。字だけを貼るときは、Ctrl+Z で戻し、Ctrl+Shift+V を押します。"
+        self.changed(note)
 
     def on_fill(self, axis):
         """Ctrl+D（axis="row"）は上のセル、Ctrl+R（"col"）は左のセルを、選んだセルにコピーする（2026-12-13 班長指示。Excel と同じ）。
         2行（列）以上の範囲では、範囲のいちばん上の行（左の列）を、残りの行（列）にコピーする。字（記号も）と折り返しを写し、
-        罫線は写さない（貼り付け・並べ替えと同じ）。隠れた行は、写す元にも先にもしない。"""
+        罫線は写さない（並べ替えと同じ）。隠れた行は、写す元にも先にもしない。"""
         s = self.current_sheet
         pairs = []
         for r1, c1, r2, c2 in self.grid.sel.ranges():

@@ -79,9 +79,7 @@ class GridDraw:
         self._update_scroll()
         self._draw_heads()
         self._draw_body()
-        # 見出しの送りを、表と合わせ直す
-        self._xview("moveto", self.body.xview()[0])
-        self._yview("moveto", self.body.yview()[0])
+        self._align_scroll()
 
     def redraw_selection(self):
         """選んだ範囲を変えた後に呼ぶ。表は描き直さず、選択の枠・地と、見出しの色だけを描き直す。"""

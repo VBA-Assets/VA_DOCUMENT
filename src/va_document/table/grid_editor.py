@@ -2,6 +2,8 @@
 import tkinter as tk
 
 from .. import ime, theme
+from . import marks
+from .cell_edit import CellEdit
 from .textlayout import CELL_PADDING
 
 
@@ -48,12 +50,13 @@ class GridEditor:
         ed.edit_reset()
         ed.mark_set("insert", "end-1c")
         self.editor, self._edit_cell = ed, (r, c)
+        self.cell_edit = CellEdit(ed, self.host.show_marks, self.font(size, bold=True))
         self._editor_window = self.body.create_window(0, 0, window=ed, anchor="nw")
         self._place_editor()
         ed.bind("<Return>", lambda e: (self.commit_edit(), self.select(self.sheet.step_row(r, 1), c), "break")[2])
         ed.bind("<KP_Enter>", lambda e: (self.commit_edit(), self.select(self.sheet.step_row(r, 1), c), "break")[2])
         for seq in ("<Shift-Return>", "<Shift-KP_Enter>", "<Alt-Return>"):     # セルの中の改行
-            ed.bind(seq, lambda e: (ed.insert("insert", "\n"), ed.see("insert"), "break")[2])
+            ed.bind(seq, lambda e: (self.cell_edit.new_line(), "break")[1])
         ed.bind("<Tab>", lambda e: (self.commit_edit(), self.select(r, c + 1), "break")[2])
         ed.bind("<Shift-Tab>", lambda e: (self.commit_edit(), self.select(r, c - 1), "break")[2])
         ed.bind("<Escape>", lambda e: (self.cancel_edit(), "break")[1])
@@ -90,6 +93,8 @@ class GridEditor:
             return
         ed, (r, c) = self.editor, self._edit_cell
         text = ed.get("1.0", "end-1c").rstrip("\n")
+        if not self.host.show_marks() and not marks.split_lead(text).body:
+            text = ""                       # 字をすべて消したセルに、見えない配置の記号を残さない
         self._close_editor()
         if text != self.sheet.text(r, c):
             self.host.set_cell_text(r, c, text)
@@ -103,7 +108,7 @@ class GridEditor:
 
     def _close_editor(self):
         ed = self.editor
-        self.editor, self._edit_cell = None, None
+        self.editor, self._edit_cell, self.cell_edit = None, None, None
         self.body.delete(self._editor_window)
         ed.destroy()
         self.host.editing_changed(False)

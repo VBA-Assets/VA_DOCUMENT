@@ -56,8 +56,16 @@ class _Dialog(tk.Toplevel):
         x = parent.winfo_rootx() + max((parent.winfo_width() - self.winfo_reqwidth()) // 2, 0)
         y = parent.winfo_rooty() + max((parent.winfo_height() - self.winfo_reqheight()) // 3, 0)
         self.geometry(f"+{x}+{y}")
+        outer = self.grab_current()             # この画面を開いた画面（オプションから開いた「AI への指示」など）
         self.grab_set()
+        # キーの入力先をこの画面に移す（後ろの欄に残ると、Esc がこの画面に届かず、閉じられない。2026-12-19 班長指摘）。
+        # 画面の中の欄を選んであれば、そのままにする
+        if self.focus_lastfor() is self:
+            self.focus_set()
         self.wait_window()
+        if outer is not None and outer.winfo_exists():      # 閉じたら、操作とキーの入力先を、開いた画面に戻す
+            outer.grab_set()
+            outer.focus_lastfor().focus_set()
 
     def cancel(self):
         self.destroy()
@@ -473,6 +481,7 @@ class OptionsDialog(_Dialog):
     いなければ None。やめたら result が None）。"""
 
     DEFAULT_FONT = "（既定）"
+    RESET_NOTE = "保存場所と、この文書の番号と目次は変わりません。"
     LIST_BOX_TITLE = "ナビゲーション・仮名リスト"     # 2つの一覧に共通の書体の設定の枠
 
     # 今の文書の番号と目次（vamd.Settings の項目, 名前, 説明）
@@ -528,8 +537,30 @@ class OptionsDialog(_Dialog):
             ttk.Button(box, text="確認・修正", command=lambda k=key: self.edit_prompt(k)).grid(row=r, column=2, sticky="e", pady=2)
             self._show_prompt_state(key)
         box.columnconfigure(1, weight=1)
-        self.buttons("OK", self.accept, "キャンセル")
+        bar = self.buttons("OK", self.accept, "キャンセル")
+        ttk.Button(bar, text="すべてを既定に戻す", command=self.reset).pack(side="left")
+        ttk.Label(bar, text=self.RESET_NOTE, style="Note.TLabel").pack(side="left", padx=(8, 16))
         self.run()
+
+    def reset(self):
+        """［すべてを既定に戻す］（2026-12-18 班長指示）。画面の値だけを変え、［OK］で決まる。保存場所（共有フォルダを使う人の保存先が
+        気づかないうちに変わるため）と、今の文書の設定は変えない（2026-12-19 班長決定）。"""
+        from .config import AppConfig
+        base = AppConfig()
+        for (family, size, spacing), values in (
+                ((self.family, self.size, self.spacing),
+                 (base.editor_font_family, base.editor_font_size, base.editor_line_spacing_pt)),
+                ((self.nav_family, self.nav_size, self.nav_spacing),
+                 (base.nav_font_family, base.nav_font_size, base.nav_line_spacing_pt))):
+            family.set(values[0] or self.DEFAULT_FONT)
+            size.set(str(values[1]))
+            spacing.set(str(values[2]))
+        for key, (current, default) in self.prompts.items():
+            if current.rstrip() == default.rstrip():
+                self.new_prompts.pop(key, None)         # もともと既定なら、直していないのと同じにする
+            else:
+                self.new_prompts[key] = default
+            self._show_prompt_state(key)
 
     def _font_box(self, body, title, family, size, spacing, font_choices, spacing_range, note):
         """書体・字の大きさ・行の間隔の枠（エディター・ナビゲーションで同じ形）。(書体, 字の大きさ, 行の間隔) の変数を返す。"""

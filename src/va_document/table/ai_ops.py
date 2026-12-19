@@ -20,6 +20,9 @@ class AiMixin:
         """仮名化する語：セルの入力欄で字を選んでいれば、その字。そうでなければ、今のセルの字（記号を除いたもの）。"""
         ed = self.grid.editor
         if ed is not None:
+            span = None if self.show_marks() else self.grid.cell_edit.selected_range()
+            if span:
+                return ed.get(*span)            # 隠した記号の際まで選んだ範囲を、見える字に合わせる
             try:
                 return ed.get("sel.first", "sel.last")
             except TclError:

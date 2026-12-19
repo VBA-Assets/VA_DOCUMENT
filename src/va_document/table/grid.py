@@ -55,6 +55,7 @@ class Grid(GridDraw, GridInput, GridEditor, tk.Frame):
         self._drawn_connector = None    # 描いてある線で、選んだ色にしているコネクタ
         self._filter_area = None        # ▼の付く範囲（filtering.area。redraw で作り直す）
         self.editor = None              # セルの中の入力欄（tk.Text）
+        self.cell_edit = None           # その編集と見せ方（cell_edit.CellEdit）
         self._edit_cell = None
         self._fonts = {}
         self._measure = TkMeasure(self)
@@ -112,7 +113,7 @@ class Grid(GridDraw, GridInput, GridEditor, tk.Frame):
         for w in (b, self.rows_head, self.cols_head):
             w.bind("<Control-MouseWheel>", lambda e: (self.host.zoom_by(1 if e.delta > 0 else -1), "break")[1])
         b.bind("<Key>", self._on_key)
-        b.bind("<Configure>", lambda e: (self._update_scroll(), self._draw_if_scrolled()))
+        b.bind("<Configure>", lambda e: (self._update_scroll(), self._align_scroll()))
         b.bind("<FocusIn>", lambda e: (self._place_caret(), self.after_idle(lambda: self._fit_ime(b))))
         for head, axis in ((self.cols_head, "col"), (self.rows_head, "row")):
             head.bind("<Button-1>", lambda e, a=axis: self._head_press(e, a))
@@ -296,14 +297,23 @@ class Grid(GridDraw, GridInput, GridEditor, tk.Frame):
         self.cols_head.configure(scrollregion=(0, 0, w + 200, self.head_h))
         self.rows_head.configure(scrollregion=(0, 0, self.head_w, h + 200))
 
+    def _align_scroll(self):
+        """欄の大きさや表を変えた後に、今の位置のまま、表・列の名前・行の番号の送りをそろえる。"""
+        if self.sheet is not None:
+            self._xview("moveto", self.body.xview()[0])
+            self._yview("moveto", self.body.yview()[0])
+
+    # 表が欄に収まる向きには送らない。Canvas は、表（scrollregion）が欄より小さいと、左上への行き過ぎを止めず、表だけが動いて、
+    # 列の名前・行の番号とずれる（2026-12-19 班長の指摘）
+
     def _xview(self, *args):
-        self.body.xview(*args)
+        self.body.xview(*(args if self.cx(self.sheet.cols) > self.body.winfo_width() else ("moveto", 0)))
         self.cols_head.xview_moveto(self.body.xview()[0] * self.cx(self.sheet.cols) / (self.cx(self.sheet.cols) + 200))
         self._place_editor()
         self._place_caret()
 
     def _yview(self, *args):
-        self.body.yview(*args)
+        self.body.yview(*(args if self.cy(self.sheet.rows) > self.body.winfo_height() else ("moveto", 0)))
         self.rows_head.yview_moveto(self.body.yview()[0] * self.cy(self.sheet.rows) / (self.cy(self.sheet.rows) + 200))
         self._draw_if_scrolled()
         self._place_editor()

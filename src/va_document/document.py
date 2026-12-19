@@ -76,6 +76,7 @@ AI の回答の確かめ（vamd.py）、確認表示との連動（textmap.py）
 """
 import bisect
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -191,20 +192,20 @@ def split_inline_full(s):
         marker.update(range(m.start(), m.start(1)))
         marker.update(range(m.end(1), m.end()))
         spans.append((m.start(1), m.end(1), int(m.group(2))))      # int は全角の数字も読む
-    plain, cols, index_of = [], [], {}
+    plain, cols = [], []
     found = {w: set() for w in _WRAPS}
     for k, ch in enumerate(s):
         if k in marker:
             continue
-        index_of[k] = len(plain)
         for w in _WRAPS:
             if k in inside[w]:
                 found[w].add(len(plain))
         plain.append(ch)
         cols.append(k)
     cols.append(len(s))
-    distribute = tuple((index_of[a], index_of[b - 1] + 1, n) for a, b, n in spans
-                       if a in index_of and b - 1 in index_of)
+    # 端に太字などの記号があるもの（「[**見出し**]{5}」）も読む（2026-12-19 までは、読み落として、均等割付にならなかった）
+    ranges = ((bisect_left(cols, a, 0, len(plain)), bisect_left(cols, b, 0, len(plain)), n) for a, b, n in spans)
+    distribute = tuple(r for r in ranges if r[0] < r[1])
     return Inline("".join(plain), frozenset(found["**"]), frozenset(found["=="]), frozenset(found["*"]), distribute, cols)
 
 
@@ -546,6 +547,19 @@ def split_lead_marks(line):
             left, rest = m_left.group(0).rstrip() + " ", rest[m_left.end():]
         else:
             return LeadMarks(align, left, rest, area)
+
+
+def lead_len(line):
+    """行頭の記号（ヘッダー・配置・->N・字下げの空白・見出し・箇条書き・段落番号）の字数。字を囲む記号は、この後ろに
+    付ける（->N・[HEADER] の後の見出しなどの記号は、見出しなどにならないので字として囲む。move_wraps_after_marks と同じ）。"""
+    lead = split_lead_marks(line)
+    rest = lead.rest
+    k = len(rest) - len(rest.lstrip(" 　"))
+    if not (lead.left or lead.area):
+        m = HEADING_MARK_RE.match(rest, k) or LIST_MARK_RE.match(rest, k)
+        if m:
+            k = m.end()
+    return len(line) - len(rest) + k
 
 
 def image_mark(line):

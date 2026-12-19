@@ -245,7 +245,13 @@ class TableMixin:
                                 parent=self)
             self._sync_size_boxes()
             return "break"
-        v = round(v, 1)
+        self.set_line_size(axis, round(v, 1))
+        return "break"
+
+    def set_line_size(self, axis, v):
+        """選んでいるすべての列の幅（行の高さ）を v mm にする。"""
+        s = self.current_sheet
+        sizes = s.col_widths if axis == "col" else s.row_heights
         self.grid.commit_edit()
         lines = self.selected_lines(axis)
         if any(sizes[k] != v for k in lines):
@@ -255,10 +261,18 @@ class TableMixin:
             self.changed(f"{_size_label(axis, lines)}を {format_number(v)} mm にしました。")
         self._sync_size_boxes()
         self.grid.body.focus_set()
-        return "break"
+        self.remember_line_size(axis, v)
 
-    def on_autofit(self, axis, lines):
-        """列の名前・行の番号の境目のダブルクリック：列の幅（行の高さ）を字に合わせる（Excel と同じ。2026-11-29 班長指示）。"""
+    def remember_line_size(self, axis, v):
+        """列の幅（行の高さ）を v mm にしたことを、F4 で繰り返せるように覚える（境目のドラッグでも、grid_input から呼ぶ）。"""
+        self.win.remember(f"{'列の幅' if axis == 'col' else '行の高さ'} {format_number(v)} mm", self.set_line_size, axis, v)
+
+    def on_autofit(self, axis, lines=None):
+        """列の名前・行の番号の境目のダブルクリック：列の幅（行の高さ）を字に合わせる（Excel と同じ。2026-11-29 班長指示）。
+        lines がなければ、選んでいる列（行）を合わせる（F4 で繰り返すとき）。"""
+        self.grid.commit_edit()
+        lines = self.selected_lines(axis) if lines is None else lines
+        self.win.remember(f"{'列の幅' if axis == 'col' else '行の高さ'}を字に合わせる", self.on_autofit, axis)
         s = self.current_sheet
         sizes = s.col_widths if axis == "col" else s.row_heights
         new = fit.autofit_sizes(s, axis, lines, self.session.dictionary)
@@ -280,7 +294,10 @@ class TableMixin:
                             "1つの範囲を選んでから、もう一度お試しください。", parent=self)
         return False
 
-    def on_insert(self, axis):
+    def on_insert(self, axis, after=False):
+        """［行を挿入］［列を挿入］：選んだ行（列）の数だけ、その前に入れる。after なら［下に行を追加］［右に列を追加］：後ろに入れ、
+        高さ（幅）は、選んだいちばん下の行（右の列）にならう（表のいちばん下・右にも足せるように。2026-12-19）。どちらも、入れた
+        行（列）を選んだ状態になる。"""
         self.grid.commit_edit()
         if self.filtered_refuse("行や列を挿入") or not self.single_range("挿入"):
             return
@@ -288,12 +305,23 @@ class TableMixin:
         r1, c1, r2, c2 = self.grid.selection()
         self.begin_change()
         self._fit_from = None       # 行・列の挿入と削除では、字の入り方は変わらない
-        n = s.insert_rows(r1, r2 - r1 + 1) if axis == "row" else s.insert_cols(c1, c2 - c1 + 1)
+        first, last, insert = (r1, r2, s.insert_rows) if axis == "row" else (c1, c2, s.insert_cols)
+        n = insert(last + 1, last - first + 1, like=last) if after else insert(first, last - first + 1)
         if not n:
             self._undo.pop()
             messagebox.showinfo(APP_NAME, "これ以上、増やせません。", parent=self)
             return
-        self.changed(f"{'行' if axis == 'row' else '列'}を {n} つ挿入しました。")
+        name = "行" if axis == "row" else "列"
+        if after:
+            side = "下" if axis == "row" else "右"
+            new = (r2 + 1, c1, r2 + n, c2) if axis == "row" else (r1, c2 + 1, r2, c2 + n)
+            self.grid.sel.set(new[:2], new[2:])
+            self.changed(f"{side}に{name}を {n} つ追加しました。")
+            self.grid.see(*(new[2:] if axis == "col" else (new[2], new[1])))
+            self.win.remember(f"{side}に{name}を追加", self.on_insert, axis, after=True)
+            return
+        self.changed(f"{name}を {n} つ挿入しました。")
+        self.win.remember(f"{name}を挿入", self.on_insert, axis)
 
     def on_delete_lines(self, axis):
         self.grid.commit_edit()
@@ -310,6 +338,7 @@ class TableMixin:
         g = self.grid
         g.sel.set((min(r1, s.rows - 1), min(c1, s.cols - 1)))
         self.changed(f"{'行' if axis == 'row' else '列'}を {n} つ削除しました（Ctrl+Z で元に戻せます）。")
+        self.win.remember(f"{'行' if axis == 'row' else '列'}を削除", self.on_delete_lines, axis)
 
     # ---------- 文字列の折り返し ----------
 
@@ -326,6 +355,15 @@ class TableMixin:
             s.wrap = new
             self.changed("字を折り返すようにしました。" if on else "字を折り返さないようにしました。")
         self.grid.body.focus_set()
+        self.win.remember("文字列を折り返す" if on else "文字列を折り返すの解除", self._repeat_choice, self.wrap_var, on,
+                          self.on_text_wrap)
+
+    @staticmethod
+    def _repeat_choice(box, value, command):
+        """F4 で、リボンの欄・チェック box を直前の値に戻してから、その処理を行う。"""
+        box.set(value)
+        command()
+
 
 def _size_label(axis, lines):
     """幅・高さを変えた列・行の名前（"B〜D 列の幅"、"2 行目の高さ"）。"""

@@ -191,6 +191,6 @@ class RibbonMixin:
         self.menu_bar, self.help_menu = bar, h
         self.after_idle(lambda: self.configure(menu=bar))
 
-    ABOUT_LINE = "実名を AI に渡さずに、VA公用文と同じ書式の文書を作る"
+    ABOUT_LINE = "公用文・裁判所提出書類・ビジネス文書のためのワープロ"     # README・GitHub の説明文と同じ（2026-12-19 班長決定）
     # 「AI 連携」の囲みの置き方（隠して出し直すときも、同じ置き方にする）
     AI_BOX_PACK = {"side": "right", "anchor": "n", "pady": (0, 4)}

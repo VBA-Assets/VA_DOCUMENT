@@ -11,16 +11,17 @@ import tkinter as tk
 
 from . import menus, vamd
 from .document import (ALIGN_MARKS, BLANK, BULLET, BULLET_MARK, CELL_ALIGN_RE, CENTER_MARK, DISTRIBUTE_CLOSE_RE, DISTRIBUTE_OPEN,
-                       HEADING, HEADING_BUTTON_MARK, HEADING_MARK_RE,
-                       LEFT_INDENT_MARK, LEFT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, RIGHT_MARK,
-                       TABLE, TOC, area_of, line_mark,
+                       FOOTER_MARK, HEADER_MARK, HEADING, HEADING_BUTTON_MARK, HEADING_MARK_RE,
+                       LEFT_INDENT_MARK, LEFT_MARK, LIST_MARK_RE, NUMBER, NUMBER_MARK, PAGE_BREAK, PAGE_BREAK_MARK, RIGHT_MARK,
+                       TABLE, TITLE_MARK, TOC, area_of, line_mark,
                        cell_separators, image_mark, has_inline_marks, inline_mark_spans, is_line_mark, is_list_like,
-                       is_table_line, lead_mark_len, leading_wrap,
+                       is_table_line, lead_len, lead_mark_len, leading_wrap,
                        move_wraps_after_marks, parse, remove_bold, split_inline, split_lead_marks, split_leading_space)
 from .current_line import CurrentLineMixin
 from .find_dialog import FindMixin
 from .highlight_pen import PenMixin
-from .marks_view import MarksViewMixin
+from .formatted_edit import distributed, restyle, restyle_distribute
+from .marks_view import MarksViewMixin, read_line
 from .paste_ops import PasteMixin
 from .image_ops import ImageMixin
 from .layout import is_half
@@ -118,7 +119,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             pos += len(line) + 1
         return out
 
-    def on_bold(self):
+    def on_bold(self, release=None):
         """選んだ文字列を太字にする（**文字** で囲む。Word の Ctrl+B。2026-10-24 班長指示）。
         既に囲まれていれば、記号を外す。行をまたぐ選択と、空白だけの選択には付けない。
 
@@ -126,18 +127,26 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         同じ段と上の段の見出しの行をすべて太字にする。その見出しが既に太字なら、同じ段と下の段の見出しの太字を
         すべて外す（同じ段の見出しの太字をそろえるため。組むときは書いたとおりにする。2026-10-24 班長決定。
         選び方と段の連動は、見出しの前の空行と同じ。2026-10-28 班長指示）。
+
+        release は、付け外しするボタンに共通で、None なら付け外しを切り替え、真なら外すだけ、偽なら付けるだけにする
+        （F4 で直前の設定を繰り返すとき。repeat.py）。
         """
         target = self._heading_for_bold()
-        if target:
-            self._bold_headings(*target)
+        if target is None and release is None and not self.marks_shown() and not self._sel_range():
+            on = self.formatted.toggle_typing("**")     # ［書式付き］で選ばずに押したら、これから打つ字の太字を切り替える
+            self.status.configure(text="これから打つ字を太字にします。" if on else "これから打つ字を太字にしません。")
             return
-        self._toggle_wrap("**")
+        if target:
+            done = self._bold_headings(*target, release)
+        else:
+            done = self._toggle_wrap("**", release)
+        self.remember_toggle("太字", done, self.on_bold)
 
-    def on_dots(self):
+    def on_dots(self, release=None):
         """選んだ文字列に傍点を付ける（*文字* で囲む。2026-10-24 班長指示）。既に付いていれば外す。"""
-        self._toggle_wrap("*")
+        self.remember_toggle("傍点", self._toggle_wrap("*", release), self.on_dots)
 
-    def on_distribute(self):
+    def on_distribute(self, release=None):
         """選んだ字を均等割付にする（[文字]{N} の形で挟む。N は選んだ字の数〔半角は半字〕を切り上げた字数で、
         目次と同じくエディターで手で直す。2026-10-24 班長指示）。既に挟まれていれば外す。空白だけの選択には
         付けない。行をまたいで選んだときと、行の先頭から選んだときは、行ごとに挟む（_wrap_selection）。
@@ -174,16 +183,29 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             closing = f"]{{{math.ceil(sum(0.5 if is_half(c) else 1 for c in split_inline(line[s:e])[0]))}}}"
             k = len(DISTRIBUTE_OPEN)
             return line[:s] + DISTRIBUTE_OPEN + line[s:e] + closing + line[e:], s + k, e + k
-        self._wrap_selection(sel, lambda line, s, e: bounds(line, s, e) is not None, apply, select=bool(selected))
 
-    def _toggle_wrap(self, wrap):
+        def is_on(line, s, e):
+            if self.marks_shown():
+                return bounds(line, s, e) is not None
+            hit = [c for c in read_line(line) if s <= c.col < e and c.ch not in " 　"]
+            return bool(hit) and all(distributed(c) for c in hit)
+
+        def apply_formatted(line, s, e, release):       # 記号が見えないので、見える字で決める（太字の途中から選んだときなど）
+            if is_on(line, s, e) != release:
+                return line, s, e
+            return restyle_distribute(line, s, e, not release, read_line)
+        done = self._wrap_selection(sel, is_on, apply if self.marks_shown() else apply_formatted, bool(selected), release)
+        self.remember_toggle("均等割付", done, self.on_distribute)
+
+    def _toggle_wrap(self, wrap, release=None):
         """選んだ文字列を wrap（** == *）で囲む。既に囲まれていれば外す。空白だけの選択には付けない。行をまたいで
         選んだときと、行の先頭から選んだときは、行ごとに囲む（_wrap_selection）。Ctrl+Z 1回で戻せる。太字と傍点は
-        * の数で見分ける（「***語***」は太字と傍点。* が2つ以上なら太字、奇数なら傍点）。"""
+        * の数で見分ける（「***語***」は太字と傍点。* が2つ以上なら太字、奇数なら傍点）。release と返す値は
+        _wrap_selection と同じ。"""
         self._trim_hidden_selection()       # ［マークダウン］を外しているとき、隠した記号を選んだ範囲から外す（marks_view）
         sel = self._sel_range()
         if not sel:
-            return
+            return None
         n = len(wrap)
 
         def run(s, from_end=False):
@@ -206,7 +228,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             r = runs(line, s, e)
             return r is not None and wrapped(r[0] + r[1], r[2] + r[3])
 
-        def apply(line, s, e, release):
+        def apply_marks(line, s, e, release):
             if not release:
                 if is_on(line, s, e):
                     return line, s, e
@@ -216,9 +238,23 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             line = line[:e - ri] + line[e - ri + n:]
             line = line[:s - lo] + line[s - lo + n:]
             return line, s + li - n, e - ri - n
-        self._wrap_selection(sel, is_on, apply)
+        if self.marks_shown():
+            return self._wrap_selection(sel, is_on, apply_marks, release=release)
 
-    def _wrap_selection(self, sel, is_on, apply, select=True):
+        # ［書式付き］では、記号が見えないまま、太字の途中などを選べるので、見える字の書式で付け外しを決める（formatted_edit）
+        def all_on(line, s, e):
+            hit = [c for c in read_line(line) if s <= c.col < e and c.ch not in " 　"]
+            return bool(hit) and all(wrap in c.marks for c in hit)
+
+        def apply(line, s, e, release):
+            if is_on(line, s, e) == release and runs(line, s, e) is not None:
+                first = apply_marks(line, s, e, release)[0]
+            else:
+                first = None
+            return restyle(line, s, e, wrap, not release, read_line, first)
+        return self._wrap_selection(sel, all_on, apply, release=release)
+
+    def _wrap_selection(self, sel, is_on, apply, select=True, release=None):
         """字を囲む記号（太字・蛍光ペン・傍点・均等割付）の付け外しの共通の流れ。sel（先頭, 末尾）の字を、行ごとに
         is_on(行, 始め, 終わり) で確かめ、すべて既に囲まれていれば外し、そうでなければ囲む（apply(行, 始め, 終わり, 外すか)
         が、書き換えた行と、囲んだ字の始め・終わりを返す）。Ctrl+Z 1回で戻せる。select が真なら、囲んだ字を選んだままに
@@ -227,7 +263,10 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         選択の前後の空白は囲まない（「** 文字**」は記号にならない）。行の先頭から選んだ行は、行頭の記号（ヘッダー・配置・
         ->N・字下げの空白・見出し・箇条書き・段落番号）の後ろから囲む（見出しの「# **見出し**」と同じ）。行末の改行まで
         選んだときは、その行まで。行をまたいで選んだとき（行の先頭から選んだときも）は、空の行と、表・改ページなどの
-        記号の行を飛ばす（2026-10-28 班長指示）。"""
+        記号の行を飛ばす（2026-10-28 班長指示）。
+
+        release があれば、付け外しを切り替えず、真なら外すだけ、偽なら囲むだけにする。外したら真、囲んだら偽、対象の字が
+        なければ None を返す。"""
         (la, ca), (lb, cb) = [tuple(int(v) for v in x.split(".")) for x in sel]
         if lb > la and cb == 0:
             lb -= 1
@@ -242,16 +281,19 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             if s == 0:
                 if e == len(line):
                     line = move_wraps_after_marks(line)     # 「**:-: 本文**」は「:-: **本文**」として扱う（字の数は同じ）
-                s = _lead_len(line)
+                s = lead_len(line)
             while s < e and line[s] in " 　":
                 s += 1
             while e > s and line[e - 1] in " 　":
                 e -= 1
             if s < e:
                 found.append((k, line, s, e))
+        if release:
+            found = [f for f in found if is_on(*f[1:])]
         if not found:
-            return
-        release = all(is_on(line, s, e) for _, line, s, e in found)
+            return None
+        if release is None:
+            release = all(is_on(line, s, e) for _, line, s, e in found)
         spans = []
         with undoable(self.text):
             for k, line, s, e in found:
@@ -263,6 +305,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             a, b = f"{spans[0][0]}.{spans[0][1]}", f"{spans[-1][0]}.{spans[-1][2]}"
             self.text.tag_add("sel", a, b)
             self.text.mark_set("insert", b)
+        return release
 
     def _replace_line(self, n, new):
         """n 行目を new に書き換える。変わった字だけを書き換え、カーソル・選択を同じ字のところに残す（行の選択が残り、
@@ -297,10 +340,12 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
                 return None
         return n, level
 
-    def _bold_headings(self, n, level):
+    def _bold_headings(self, n, level, release=None):
         """同じ段（level）と上の段（# の少ない段）の見出しの行を、すべて太字にする（n 行目の見出しが太字なら、
-        同じ段と下の段の見出しの太字を、すべて外す。見出しの前の空行と同じ。2026-10-28 班長指示）。Ctrl+Z 1回で戻せる。"""
-        release = _whole_bold(_split_heading(self.text.get(f"{n}.0", f"{n}.end"))[1])
+        同じ段と下の段の見出しの太字を、すべて外す。見出しの前の空行と同じ。2026-10-28 班長指示）。Ctrl+Z 1回で戻せる。
+        release と返す値は _wrap_selection と同じ。"""
+        if release is None:
+            release = _whole_bold(_split_heading(self.text.get(f"{n}.0", f"{n}.end"))[1])
         sel = self._sel_range()
         with undoable(self.text):
             for k, lv in self._heading_lines().items():
@@ -323,6 +368,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
                 start = len(prefix) + len(body) - len(body.lstrip(" 　"))
                 self.text.tag_add("sel", f"{n}.{start}", f"{n}.{len(line.rstrip(' 　'))}")
         self.text.see("insert")
+        return release
 
     # ---------- 見出しの前の空行（2026-10-28 班長決定） ----------
     # VAスタイルの「段落前に1行空ける」に当たる。［太字］で同じ段の見出しをそろえるのと同じく、見出しの行全体（または
@@ -338,7 +384,11 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         （エディターのもとの働きのまま）。"""
         line = self._selected_heading_line()
         if line is None:
-            return self.on_table_return()
+            done = self.on_table_return()
+            if done is None and not self.marks_shown():
+                self._follow_edits()
+                return self.formatted.enter()
+            return done
         self._heading_space(line)
         return "break"
 
@@ -456,6 +506,11 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
     def _sel_range(self, insert=False):
         """選んだ範囲の (先頭, 末尾) の位置。選んでいなければ、insert が真ならカーソルの位置を2つ、偽なら None。"""
         try:
+            if not self.marks_shown():          # 隠した記号の際まで選んだ範囲を、見える字に合わせる
+                self._follow_edits()
+                span = self.formatted.selected_range()
+                if span is not None:
+                    return span
             return self.text.index("sel.first"), self.text.index("sel.last")
         except tk.TclError:
             if insert:
@@ -464,23 +519,17 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             return None
 
     def _selection(self):
-        try:
-            return self.text.get("sel.first", "sel.last")
-        except tk.TclError:
-            return ""
+        span = self._sel_range()
+        return self.text.get(*span) if span else ""
 
     def _line_range(self):
-        try:
-            first = int(self.text.index("sel.first").split(".")[0])
-            last_index = self.text.index("sel.last")
-            last = int(last_index.split(".")[0])
-            if last_index.endswith(".0") and last > first:
-                last -= 1
-        except tk.TclError:
-            first = last = int(self.text.index("insert").split(".")[0])
+        a, b = self._sel_range(insert=True)
+        first, last = int(a.split(".")[0]), int(b.split(".")[0])
+        if b.endswith(".0") and last > first:
+            last -= 1
         return first, last
 
-    def on_align(self, mark):
+    def on_align(self, mark, release=None):
         """選んだ行（なければカーソルの行）に配置の記号を付ける。ほかの配置の記号は付け替える
         （->N は残す）。
 
@@ -489,6 +538,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         付け外しする。区切りの行（2行目）のセルでは、その列の配置（:--- の : の付け方）を変える（2026-10-24 班長指示。
         ［左］は 2026-12-07 班長指示）。
         ［左］（:-- 。->0 と同じ）は、見出し・箇条書き・段落番号の行には付けない（付けても何もしない。［インデント］と同じ）。
+        release は on_bold と同じ（真なら、その記号の付いている所だけを外す）。
         """
         cell_marks = (LEFT_MARK, CENTER_MARK, RIGHT_MARK)
         cells = self._table_cells() if mark in cell_marks else []
@@ -513,17 +563,23 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         def has(norm):
             lead = split_lead_marks(norm)
             return lead.align == mark
-        release = all(has(norm) for _, _, norm in rows)
+        if release:
+            rows = [r for r in rows if has(r[2])]
+        line_release = all(has(norm) for _, _, norm in rows) if release is None else release
         with undoable(self.text):          # 何行あっても、Ctrl+Z 1回で戻せる
-            self._align_cells(cells, mark)
-            self._align_columns(columns, mark)
+            cell_release = self._align_cells(cells, mark, release)
+            column_release = self._align_columns(columns, mark, release)
             for n, line, norm in rows:
                 # 「**:=: 準備書面**」は「:=: **準備書面**」として扱う。配置の記号は付け替え、
                 # ->N・[HEADER] は残す（記号の順は、ヘッダー・配置・インデント）
                 # 変わった字だけを書き換える（行の選択が残るように）
-                self._replace_line(n, split_lead_marks(norm)._replace(align="" if release else mark).join())
+                self._replace_line(n, split_lead_marks(norm)._replace(align="" if line_release else mark).join())
         if blank and rows:
             self._caret_to_line_end()
+        done = line_release if rows else cell_release if cells else column_release
+        self.remember_toggle(self.ALIGN_LABELS[mark], done, self.on_align, mark)
+
+    ALIGN_LABELS = {LEFT_MARK: "左", CENTER_MARK: "中央", RIGHT_MARK: "右", TITLE_MARK: "表題"}
 
     def on_justify(self):
         """選んだ行（なければカーソルの行）の配置の記号（［左］［中央］［右］の :-- :-: --: ）を外し、標準の両端揃えに戻す
@@ -550,8 +606,9 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             self._clear_columns(columns)
             for n, lead in rows:
                 self._replace_line(n, lead._replace(align="").join())
+        self.remember("両端揃え", self.on_justify)
 
-    def on_indent(self):
+    def on_indent(self, release=None):
         """選んだ行（なければカーソルの行）に ->1 を付ける。対象の行がすべて既に ->N なら外す（ほかの
         ボタンと同じく、もう一度押すと解除。字数は、目次と同じくエディターで手で直す。2026-10-24 班長指示）。
         既に ->N のある行の字数は変えない。目次の行（[TOC:3]）にも付ける（2026-12-15 班長指示）。見出し・箇条書き・段落番号の行には付けない（付けると見出しなどで
@@ -563,10 +620,12 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             if not parts.left and (HEADING_MARK_RE.match(parts.rest) or LIST_MARK_RE.match(parts.rest)):
                 return None
             return parts
-        self._toggle_lines(target, lambda p: p.left,
-                           lambda p, release: p._replace(left="" if release else p.left or LEFT_INDENT_MARK).join())
+        _, done = self._toggle_lines(
+            target, lambda p: p.left,
+            lambda p, release: p._replace(left="" if release else p.left or LEFT_INDENT_MARK).join(), release)
+        self.remember_toggle("インデント", done, self.on_indent)
 
-    def on_area(self, mark):
+    def on_area(self, mark, release=None):
         """選んだ行（なければカーソルの行）を、ヘッダー・フッターの行にする（行頭に [HEADER] [FOOTER] を付ける。
         2026-10-25 班長指示）。もう片方の記号は付け替える。対象の行がすべて既にその記号なら外す（ほかのボタンと同じ）。
         配置の記号・->N は残す。表・改ページなどの記号の行・区切りの行と、見出し・箇条書き・段落番号の行には
@@ -579,26 +638,29 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
                     HEADING_MARK_RE.match(parts.rest) or LIST_MARK_RE.match(parts.rest)):
                 return None
             return parts
-        self._toggle_lines(target, lambda p: area_of(p.area) == area_of(mark),
-                           lambda p, release: p._replace(area="" if release else mark).join())
+        _, done = self._toggle_lines(target, lambda p: area_of(p.area) == area_of(mark),
+                                     lambda p, release: p._replace(area="" if release else mark).join(), release)
+        self.remember_toggle({HEADER_MARK: "ヘッダー", FOOTER_MARK: "フッター"}[mark], done, self.on_area, mark)
 
-    def _toggle_lines(self, target, has, build):
+    def _toggle_lines(self, target, has, build, release=None):
         """行頭の記号を付け外しするボタン（［インデント］［ヘッダー］［見出し］［箇条書き］［段落番号］）の共通の流れ。
         選んだ行（なければカーソルの行）のうち、target(行) が None でない行を対象とする。対象の行がすべて
         has(target の結果) なら外し、そうでなければ付ける（行は build(target の結果, 外すか) に書き換える）。
-        対象の行がなければ何もしない。Ctrl+Z 1回で戻せる。書き換えた行の番号を返す（外したときは空）。"""
+        対象の行がなければ何もしない。Ctrl+Z 1回で戻せる。release があれば、付け外しを切り替えず、真なら（付いている行から）
+        外すだけ、偽なら付けるだけにする。(書き換えた行の番号〔外したときは空〕, 外したか〔対象の行がなければ None〕) を返す。"""
         first, last = self._line_range()
         found = [target(self.text.get(f"{n}.0", f"{n}.end")) for n in range(first, last + 1)]
         found = [p for p in found if p is not None]
         if not found:
-            return []
-        release = all(has(p) for p in found)
+            return [], None
+        if release is None:
+            release = all(has(p) for p in found)
 
         def change(line, n):
             parts = target(line)
-            return None if parts is None else build(parts, release)
+            return None if parts is None or release and not has(parts) else build(parts, release)
         changed = self._edit_lines(change)
-        return [] if release else changed
+        return [] if release else changed, release
 
     def _edit_lines(self, change):
         """選んだ行（なければカーソルの行）を change(行, 番号) で書き換える（None は変えない）。Ctrl+Z 1回で戻せる。
@@ -669,6 +731,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             self._follow_same_level(self._edit_lines(change), headings)
         if blank:
             self._caret_to_line_end()
+        self.remember(f"見出しのレベルを{'下げる' if step > 0 else '上げる'}", self.on_outline, step)
 
     @staticmethod
     def _outline_heading(line):
@@ -687,7 +750,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         self.text.tag_remove("sel", "1.0", "end")
         self.text.mark_set("insert", f"{last}.end")
 
-    def on_paragraph_kind(self, mark):
+    def on_paragraph_kind(self, mark, release=None):
         """選んだ行（なければカーソルの行）を、見出し（## ）・箇条書き（- ）・段落番号（1. ）にする（2026-10-25 班長指示）。
         ほかの見出し・箇条書き・段落番号の記号は付け替える。対象の行がすべて既にその種類なら、記号を外して本文に
         戻す（見出しは、どのレベルでも見出しとみなす。レベルは、エディターで # の数を直す）。表・改ページなどの記号の行・
@@ -712,12 +775,14 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
             return kind, body[end:], prefix
         headings = set(self._heading_lines())
         with undoable(self.text):          # ならって付ける・外すのも含めて、Ctrl+Z 1回で戻せる
-            changed = self._toggle_lines(target, lambda p: p[0] == mark,
-                                         lambda p, release: p[2] + ("" if release else mark) + p[1])
+            changed, done = self._toggle_lines(target, lambda p: p[0] == mark,
+                                               lambda p, release: p[2] + ("" if release else mark) + p[1], release)
             if mark == HEADING_BUTTON_MARK:
                 self._follow_same_level(changed, headings)
         if blank:
             self._caret_to_line_end()
+        label = {HEADING_BUTTON_MARK: "見出し", BULLET_MARK: "箇条書き", NUMBER_MARK: "段落番号"}[mark]
+        self.remember_toggle(label, done, self.on_paragraph_kind, mark)
 
     def on_plain(self):
         """標準の本文（左寄せ）にする（Word の Ctrl+Shift->N）。見出し・箇条書き・段落番号・配置の記号を外す。"""
@@ -735,6 +800,7 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
                 line = line[m.end():]
             return _strip_list(line)
         self._edit_lines(change)
+        self.remember("標準", self.on_plain)
 
     def on_line_mark(self, mark):
         """カーソルの行の前に、改ページなどの記号だけの行を入れる。カーソルが表の中にあれば、表の前に入れる（表を
@@ -746,6 +812,8 @@ class EditorMixin(CurrentLineMixin, TableCellMixin, ImageMixin, PasteMixin, PenM
         while n > 1 and table(n) and table(n - 1):
             n -= 1
         self.text.insert(f"{n}.0", mark + "\n")
+        if mark == PAGE_BREAK_MARK:         # 目次は1つの文書に1つなので、F4 では繰り返さない
+            self.remember("改ページ", self.on_line_mark, mark)
 
     def _replace_undoable(self, text):
         """エディターの文章を、Ctrl+Z（元に戻す）で戻せる形で置き換える（AI の回答の貼り付けで使う。
@@ -858,19 +926,6 @@ def _special_line(line):
 
 # 選んだ字の末尾で終わる「]{N}」（均等割付の閉じ。on_distribute）
 _CLOSE_AT_END_RE = re.compile(DISTRIBUTE_CLOSE_RE.pattern + r"\Z")
-
-
-def _lead_len(line):
-    """行頭の記号（ヘッダー・配置・->N・字下げの空白・見出し・箇条書き・段落番号）の字数。字を囲む記号は、この後ろに
-    付ける（->N・[HEADER] の後の見出しなどの記号は、見出しなどにならないので字として囲む。move_wraps_after_marks と同じ）。"""
-    lead = split_lead_marks(line)
-    rest = lead.rest
-    k = len(rest) - len(rest.lstrip(" 　"))
-    if not (lead.left or lead.area):
-        m = HEADING_MARK_RE.match(rest, k) or LIST_MARK_RE.match(rest, k)
-        if m:
-            k = m.end()
-    return len(line) - len(rest) + k
 
 
 def _split_align(line):

@@ -56,6 +56,20 @@ def has_files():
         return False
 
 
+def is_ours():
+    """クリップボードの中身を置いたのが、この VA Document か（Windows だけ。ほかでは、見分けられないので True）。"""
+    if sys.platform != "win32":
+        return True
+    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    user32.GetClipboardOwner.restype = ctypes.c_void_p
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    process = ctypes.c_ulong(0)
+    owner = user32.GetClipboardOwner()
+    if owner:
+        user32.GetWindowThreadProcessId(owner, ctypes.byref(process))
+    return process.value == kernel32.GetCurrentProcessId()
+
+
 def text(widget):
     """クリップボードの字（なければ None）。clipboard_get ではなく selection_get で読む：Tk の clipboard_get は、
     VA Document 自身がクリップボードに置いた約 4000 バイトを超える文章を読み戻すと、その区切りで日本語の字が化ける
