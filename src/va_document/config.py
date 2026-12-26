@@ -1,7 +1,7 @@
 """この PC だけの設定ファイル（仕様.md の10）。
 
 書くのは、最後に使った文書の種類・ページ番号、構文ファイルのフォルダ、PDF を保存したフォルダの一覧
-（構文ファイルから PDF を探すため。9.2）、前回終了したときのウィンドウの大きさ・位置・確認表示の幅、
+（構文ファイルから PDF を探すため。9.2）、テンプレートを保存したフォルダと［開く］で開いたファイルのフォルダ、前回終了したときのウィンドウの大きさ・位置・確認表示の幅、
 オプション（エディターの書体・字の大きさ・行の間隔。2026-10-24 班長指示）だけで、文章の中身・辞書・対応表は書かない。
 フォルダの名前に実名が入ることがあるので、設定ファイルは AI に渡さない（手引きに書く）。
 置き場所は %APPDATA%\\VA Document\\settings.json（Windows 以外はホームの .va_document）。
@@ -42,6 +42,9 @@ class AppConfig:
     one_width: bool = False         # 見出し番号を1字の幅に縮める（新しい文書の既定。2026-10-26 班長指示）
     vamd_folder: str = ""
     pdf_folders: list = field(default_factory=list)   # 新しく使ったものが先
+    # ファイルを選ぶ画面で、前回のフォルダを別々に覚える（PDF の保存は pdf_folders の先頭。2026-12-27 班長決定）
+    template_folder: str = ""       # テンプレートを保存したフォルダ（"" は、はじめのフォルダ）
+    open_folder: str = ""           # ［開く］で開いたファイルのフォルダ
     # 前回終了したときのウィンドウ（2026-10-23 班長指示：起動時に元に戻す）
     window_geometry: str = ""      # 最大化していないときの「幅x高さ+x+y」
     window_zoomed: bool = False     # 最大化していたか
@@ -122,6 +125,10 @@ class AppConfig:
             self.table_prompt = ""
         if not isinstance(self.table_prompt_base, str):
             self.table_prompt_base = ""
+        if not isinstance(self.template_folder, str):
+            self.template_folder = ""
+        if not isinstance(self.open_folder, str):
+            self.open_folder = ""
         if self.table_zoom not in ZOOM_CHOICES:
             self.table_zoom = 100
 

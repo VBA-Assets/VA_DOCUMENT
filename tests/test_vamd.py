@@ -5,7 +5,7 @@ import pytest
 
 from reopencheck import rebuild_dictionary
 
-from va_document import vamd
+from va_document import config, vamd
 from va_document.doctypes import DOC_TYPES, PAGE_NUMBER_TOP_RIGHT, doc_type_for
 from va_document.document import parse
 from va_document.layout import Typesetter
@@ -13,6 +13,7 @@ from va_document.pdfwriter import write_pdf
 from va_document.pseudonym import Dictionary
 from va_document.pdftext import pdf_chars
 from va_document.recover import PdfMismatch, Source, recover
+from va_document.session import Session
 
 DATA = Path(__file__).parent / "data"
 TRIAL = DATA / "AI往復試験"
@@ -491,3 +492,41 @@ def test_prompt_is_common_to_all_documents(tmp_path):
     s = Session(config.AppConfig(vamd_folder=str(tmp_path), ai_prompt=vamd.read_file(
         DATA / "前の版の指示" / "Ver220.vamd").prompt))
     assert s.prompt is None                                   # 前の版の既定の指示が設定に残っていても、今の既定の指示
+
+
+FENCED = "上の段落\n```\n記号の間\n```\n下の段落"
+
+
+@pytest.mark.parametrize("text", [FENCED, "上\n```\n下", "上\n~~~\n下\n```", "上\n---\n下", "上\n[[A|B]]の__強調__\n下"])
+def test_marks_removed_from_the_pdf_are_kept(text, tmp_path):
+    """文章に ``` で始まる行があっても、保存して開き直したときに、その行から下が消えない（2026-12-27。Ver520 までは消えた）。
+    PDF に出さない記号（```・水平線・WikiLink など）があっても、PDF の後に直されたという知らせを出さない。"""
+    s = Session(config.AppConfig(vamd_folder=str(tmp_path / "構文")))
+    s.save(text, tmp_path / "書面.pdf")
+    got = Session(s.cfg)
+    r = got.open_vamd(s.vamd_path)
+    assert r.text == text and not r.messages and not got.is_modified(text)
+
+
+def test_fences_in_answers(tmp_path):
+    """AI の回答では、文書にある数の ``` は文書の字とし、その次を、コードブロックの閉じとみなす。"""
+    s = Session(config.AppConfig(vamd_folder=str(tmp_path / "構文")))
+    s.save(FENCED, tmp_path / "書面.pdf")
+    body = vamd.separator_line(s.doc_id, 1, s.settings) + "\n" + FENCED.replace("下の", "直した")
+    want = FENCED.replace("下の", "直した")
+    for answer in ("直しました。\n```\n" + body + "\n```\n以上です。",      # 前置きと結びのある回答
+                   body,                                                  # コードブロックのコピーボタンで写したもの
+                   body + "\n```\n以上です。",                             # 途中から選んで写したもの
+                   vamd.PROMPT + "\n" + body):                            # 構文ファイルを、テキストエディターで直したもの
+        content, r = s.review_answer(answer, FENCED)
+        assert content.body_text == want and not r.removed
+    # AI が文書の ``` を消した回答でも、閉じの記号と結びの文は入れない
+    fewer = "直しました。\n```\n" + vamd.separator_line(s.doc_id, 1, s.settings) + "\n字\n```\n以上です。"
+    assert s.review_answer(fewer, FENCED)[0].body_text == "字"
+    # ``` のない文書では、これまでどおり、最初の ``` から下を除く
+    plain = vamd.separator_line(s.doc_id, 1, s.settings) + "\n字\n```\n例：\n```\nこう直しました\n```"
+    assert s.review_answer(plain, "字")[0].body_text == "字"
+    # 回答で上書きした構文ファイルを、そのまま開くとき
+    path = tmp_path / "回答.vamd"
+    path.write_text("直しました。\n```\n" + body + "\n```\n以上です。", encoding="utf-8")
+    assert vamd.read_file(path).body_text == want

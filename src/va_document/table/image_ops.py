@@ -81,7 +81,7 @@ class ImageMixin:
     def put_picture(self, picture):
         """図のデータを、選んだ範囲に置く。範囲にかかる図があれば、取り替える。"""
         s = self.current_sheet
-        box = self.grid.selection()
+        box = self._empty_image_box(self.grid.selection())
         replaced = bool(s.images_in([box]))
         try:
             number = self.session.add_picture(picture)
@@ -92,6 +92,14 @@ class ImageMixin:
         s.put_image(box, number)
         self.changed(f"図 {marks.image_mark(number)} を {range_address(*box)} に{'入れ替えました' if replaced else '入れました'}（Delete で削除できます。"
                      "図は AI に渡りません）。")
+
+    def _empty_image_box(self, box):
+        """図を置く範囲。選んだのが1つのセルで、画像のない図の印（テンプレートの記入欄など）にかかるときは、その印の範囲の全体
+        （決めておいた大きさを変えないため。2026-12-27）。"""
+        if box[:2] != box[2:]:
+            return box
+        empty = [d for d in self.current_sheet.images_in([box]) if d[4] not in self.session.images]
+        return empty[0][:4] if empty else box
 
     def on_delete_images(self):
         """右クリックの［図を削除］：選んだ範囲にかかる図の記号を消す（ほかの字は残す）。"""

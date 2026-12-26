@@ -914,7 +914,7 @@ def _mark_spans(text):
 
 def _structural_line(line):
     """行頭の記号のボタンで変えない行（表の行・改ページなどの記号の行・構文ファイルの区切りの行）。"""
-    return is_table_line(line) or is_line_mark(line) or bool(vamd.SEPARATOR_RE.match(line))
+    return is_table_line(line) or is_line_mark(line) or vamd.has_separator(line)
 
 
 def _special_line(line):

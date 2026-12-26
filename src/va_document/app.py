@@ -830,6 +830,7 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
             own["close_button"].configure(state=state)
         if own.get("file_menu") is not None:
             own["file_menu"].entryconfigure("閉じる", state=state)
+            own["file_menu"].entryconfigure("テンプレートとして保存…", state=state)      # 白紙なら、書くものがない
         # ［印刷］も、白紙のまま変えていない間は押せない（刷るものがない。2026-11-24 班長指摘）。印刷できない PC（Mac など）
         # では、いつも押せない
         can_print = state if printing.available() else "disabled"

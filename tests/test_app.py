@@ -323,7 +323,7 @@ def test_open_dialog_lists_all_openable_files_first(window, tmp_path, monkeypatc
     window.on_open()
     first = seen["filetypes"][0]
     assert first[0].startswith("開けるファイル")
-    assert set(first[1].split()) == {"*.vamd", "*.pdf", "*.docx", "*.xlsx", "*.xlsm", "*.csv", "*.tsv", "*.txt", "*.md"}
+    assert set(first[1].split()) == {"*.vamd", "*.pdf", "*.vamt", "*.docx", "*.xlsx", "*.xlsm", "*.csv", "*.tsv", "*.txt", "*.md"}
     assert ("すべてのファイル", "*.*") in seen["filetypes"]
     assert window.text.get("1.0", "end-1c").rstrip("\n") == "# 認否\n認める。"
 
@@ -3635,16 +3635,16 @@ def test_help_menu(window, monkeypatch):
             if window.menu_bar.type(i) == "cascade"] == ["ファイル", "ヘルプ"]
     f = window.file_menu
     assert [f.type(i) if f.type(i) == "separator" else f.entrycget(i, "label") for i in range(f.index("end") + 1)] == \
-        ["開く…", "保存", "閉じる", "印刷…", "separator", "オプション…"]
-    assert [f.entrycget(i, "accelerator") for i in range(4)] == ["Ctrl+O", "Ctrl+S", "Ctrl+W", "Ctrl+P"]
+        ["開く…", "保存", "テンプレートとして保存…", "閉じる", "印刷…", "separator", "オプション…"]
+    assert [f.entrycget(i, "accelerator") for i in range(5)] == ["Ctrl+O", "Ctrl+S", "", "Ctrl+W", "Ctrl+P"]
     # どの項目も、リボンのボタンと同じ操作を呼ぶ
     called = []
-    for name in ("on_open", "on_save", "on_print", "on_options", "on_close_document"):
+    for name in ("on_open", "on_save", "on_save_template", "on_print", "on_options", "on_close_document"):
         monkeypatch.setattr(window, name, lambda n=name: called.append(n))
     for i in range(f.index("end") + 1):
         if f.type(i) == "command":
             f.invoke(i)
-    assert called == ["on_open", "on_save", "on_close_document", "on_print", "on_options"]
+    assert called == ["on_open", "on_save", "on_save_template", "on_close_document", "on_print", "on_options"]
     assert commands(window.help_menu) == ["診断情報をコピー", "VA Document について"]
     assert window.menu_bar.entrycget(window.menu_bar.index("end"), "label") == "ヘルプ"
     # メニューバーは、ウィンドウを表示してから付ける（_build_menu。前の大きさ・位置に戻すのは test_window_position_is_restored）

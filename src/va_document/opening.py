@@ -1,9 +1,9 @@
-"""文書を開く処理（仕様.md の9.2。session.Session の部品。mixin）：構文ファイル・PDF・Word の文書・テキスト・CSV・Excel。
+"""文書を開く処理（仕様.md の9.2。session.Session の部品。mixin）：構文ファイル・PDF・テンプレート・Word の文書・テキスト・CSV・Excel。
 """
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import editing, vamd
+from . import editing, template, vamd
 from .doctypes import LANDSCAPE, PORTRAIT, TABLE_SHEET, TEXT_SHEET
 from .docxmarkdown import DocxError
 from .docxmarkdown import convert as docx_to_markdown
@@ -334,6 +334,30 @@ class OpeningMixin:
             text = raw.decode("cp932", errors="replace")
         self.new()
         return OpenResult(text.replace("\r\n", "\n"))
+
+    def open_template(self, path):
+        """テンプレート（.vamt。template.py）を、新しい文書として開く（開いたファイルは書き換えない）。文書の設定とシートは、
+        テンプレートのものにする。記号は、仮名リストに「（未入力）」と出る。読めないときは、今の文書を変えない。"""
+        try:
+            text = Path(path).read_bytes().decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            raise template.NotTemplate("テンプレートとして読めません（文字コードが UTF-8 ではありません）。") from e
+        settings, sheets, unknown, total = template.parse(text)
+        self.new()
+        messages = []
+        if settings is not None:
+            self.settings = settings.normalized()
+        else:
+            messages.append("テンプレートの区切りの行から、文書の種類を読み取れませんでした。文書の種類とページ番号を確かめてください。")
+        self.sheets, self._last_number = sheets, len(sheets)
+        if total > len(sheets):
+            messages.append(f"テンプレートには {total} 枚のシートがあったはずですが、{len(sheets)} 枚しか読み取れませんでした。"
+                            "区切りの行が消えていないかを確かめてください。")
+        if unknown:
+            messages.append(f"テンプレートのテーブルの、読めなかった行 {len(unknown)} 行を除きました（最初の行：{unknown[0][:40]}）。")
+        fields = len(self.unassigned_tokens())
+        note = f"　記入欄 {fields} つ（仮名リストの「（未入力）」をダブルクリック）" if fields else ""
+        return OpenResult(self._shown_text(), messages=messages, note=note)
 
     def _new_tables(self, tables, landscape=False):
         """新しい文書を、テーブルのシートだけにする（CSV・Excel を開いたとき）。字が入るように広げた行の数を返す。"""

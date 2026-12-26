@@ -27,6 +27,8 @@ EXTENSION = ".vamd"
 DOC_ID_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 DOC_ID_LENGTH = 8
 SEPARATOR_RE = re.compile(r"^\s*={2,}\s*VA\s*Document\s+文書ID\s+([0-9A-Z]+)\s+版\s+(\d+)(.*?)\s*={2,}\s*$")
+# テンプレート（.vamt。template.py）の区切りの行。文書ID・版がない
+TEMPLATE_SEPARATOR_RE = re.compile(r"^\s*={2,}\s*VA\s*Document\s+テンプレート(?=\s)(.*?)\s*={2,}\s*$")
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 # AI の画面が回答のコードブロックに混ぜる、内部の目印の行（2026-10-25 の往復試験で claude.ai が「<?thinking_complete?>」を
 # 混ぜた）。取り込むときに除き、除いたことを知らせる（2026-10-25 班長決定）
@@ -36,13 +38,25 @@ AI_MARKER_RE = re.compile(r"^\s*<\?[A-Za-z_][\w:.-]*\?>\s*$")
 FOOTNOTE_RE = re.compile(r"\[\^[^\[\]\s]+\]")
 
 
+TEXT_RULES = """・配置の記号（:=: :-: --: :-- ->2 など）と、ヘッダー・フッターの記号（[HEADER] [FOOTER]）、改ページの記号（<<<）、目次の記号（[TOC] [TOC:2] など）は、元の行にそのまま残す（記号の後の半角空白も残す）。新しく付けるのは、私が求めたときだけとする。
+・画像の記号（[IMAGE 1]{30}）の行は、消さず、番号を変えず、新しく作らない。行の位置を動かすことと、幅の数字を変えることは構わない。
+・段落の頭の全角空白（字下げ）は、元の行にそのまま残す。新しく段落を書くときは、前後の段落に合わせて、頭に全角空白を置くかどうかを決める。
+・空行を入れない。元の文書にある空の行は、そのまま残す（空の行は、PDF で1行の空きになる）。ただし、元の文書で、同じ階層（# の数が同じ）の見出しの前に空の行を置いているときは、新しく書くその階層の見出しの前にも、空の行を1行置く（文書の先頭、<<< の直後、直前が空の行・見出しのときを除く）。
+・見出しは # の数で階層を表す（# が第１、## が１、### が(1)…）。見出しに番号を書かない。# だけの行のすぐ後に見出しを書くと、2つの見出しを1行にまとめる（「第１　１　当事者」。複合見出し）。表題・日付・宛先など、最初の見出しより前の行には # を付けない。
+・表は、| で列を区切るマークダウンの表で書く。2行目の - = : {字数} や、セルの先頭の配置の記号は、私が求めたときを除き、変えない。見出しの行の下を2重線にするときは、2行目のすべての列の - を = にする（|===|===|）。列の幅を求められたときは、2行目の列の後ろに、その列に入る字数を書く（|---{8}|---:{10}|）。すべての列に書くと、表の右端は列の幅の合計で決まる。
+・太字は **語**、傍点は *語* で書く（太字と傍点を重ねると ***語***）。元の文書の太字・傍点の記号は残し、新しく付けるのは、私が求めたときだけとする。蛍光ペンの記号（==語==）と均等割付の記号（[語]{5}）は、私が求めたときを除き、付け外ししない。斜体・水平線・引用・リンク・脚注（[^1]）・HTML タグを使わない。1つの段落は1行に書き、段落の途中で改行しない。
+"""
+
+# 書き方の説明と決まり（テキスト）。構文ファイルの指示（PROMPT）と、テンプレートの指示（template.py）の両方に入る
+TEXT_SYNTAX = """行の先頭の「:=: 」は表題、「:-: 」は中央揃え、「--: 」は右揃え、「:-- 」は左揃えの記号（マークダウンの表の区切りの行と同じく、コロンのある側に寄せる。記号の後に半角空白を1つ置く）、「->2 」は段落の左インデントを全角2字にする記号（数字が字数。半角で書く）、「[HEADER] 」はその行をヘッダー（文書の最初のページの上の余白。「別紙」などを書く）に、「[FOOTER] 」はフッター（各ページの下の余白）に出す記号（配置の記号と一緒に使うことがある）である。表のセルの先頭の「:-: 」「--: 」「:-- 」も、そのセルの配置の記号である。その行だけを書いた <<< は改ページ、[TOC] は目次を組む位置の記号である（[TOC:2] のように、載せる見出しのレベルを書き添えることがある）。その行だけを書いた [IMAGE 1]{30} は、画像を置く位置の記号である（1 は画像の番号、30 は画像の幅の字数。行頭に「--: 」があれば画像を右に置き、続く段落を画像の左側に回り込ませる）。画像そのものは、あなたに渡していない（画像は記号に置き換えられないため）。段落の頭（行頭の記号の後ろでもよい）の全角空白は、段落の1行目を1字下げる字下げである。**語** は太字（ゴシック体）の記号、*語* は傍点（字の上の点）の記号、[語]{5} は語を5字の幅に均等に割り付ける記号、==語== は私が画面で付けた目印（蛍光ペン。PDF には出ない）である。空の行は、そのまま1行の空きになる。VA Documentは、この記号で表題・中央揃え・右揃え・改ページなどを決める。記号が消えると、配置が失われる。
+"""
+
 PROMPT = """このファイルは、ツール「VA Document」の構文ファイル（AI に渡すために、実名を記号に置き換えたもの）である。「==== VA Document」で始まる区切りの行より上は AI への指示、下は編集する文書である。
 
 1　状況
 区切りの行より下の文書は、ツール「VA Document」で作っている文書である。VA Documentは、このマークダウンを読み込み、見出しの番号・インデント・配置を自動で付けて、区切りの行に書いてある文書の種類（裁判所提出書類・公用文・契約書など）の書式の PDF に組む。
 人や会社の実名を AI に渡さないため、人名・法人名・地名・番号などは、〔人名Ａ〕〔法人Ｘ〕〔人名ＹＴ〕〔地名１〕〔その他甲〕のような記号（〔 〕の中は、種別〔人名・法人・地名・番号・その他〕の後に、英字・数字・漢字などの字）に置き換えてある。同じ記号は、文書のどこでも同じ語を表す。記号の中の字は私が決めたもので、元の語とは関係がない。VA Documentは、あなたの回答を取り込むときに、記号を文字どおりに探して元の語に戻す。記号が少しでも変わると（括弧が［］や()に変わる、中の字が変わる、「同人」「同社」に言い換えられる）、その部分は元に戻らない。
-行の先頭の「:=: 」は表題、「:-: 」は中央揃え、「--: 」は右揃え、「:-- 」は左揃えの記号（マークダウンの表の区切りの行と同じく、コロンのある側に寄せる。記号の後に半角空白を1つ置く）、「->2 」は段落の左インデントを全角2字にする記号（数字が字数。半角で書く）、「[HEADER] 」はその行をヘッダー（文書の最初のページの上の余白。「別紙」などを書く）に、「[FOOTER] 」はフッター（各ページの下の余白）に出す記号（配置の記号と一緒に使うことがある）である。表のセルの先頭の「:-: 」「--: 」「:-- 」も、そのセルの配置の記号である。その行だけを書いた <<< は改ページ、[TOC] は目次を組む位置の記号である（[TOC:2] のように、載せる見出しのレベルを書き添えることがある）。その行だけを書いた [IMAGE 1]{30} は、画像を置く位置の記号である（1 は画像の番号、30 は画像の幅の字数。行頭に「--: 」があれば画像を右に置き、続く段落を画像の左側に回り込ませる）。画像そのものは、あなたに渡していない（画像は記号に置き換えられないため）。段落の頭（行頭の記号の後ろでもよい）の全角空白は、段落の1行目を1字下げる字下げである。**語** は太字（ゴシック体）の記号、*語* は傍点（字の上の点）の記号、[語]{5} は語を5字の幅に均等に割り付ける記号、==語== は私が画面で付けた目印（蛍光ペン。PDF には出ない）である。空の行は、そのまま1行の空きになる。VA Documentは、この記号で表題・中央揃え・右揃え・改ページなどを決める。記号が消えると、配置が失われる。
-区切りの行には、文書ID・版と、文書の種類などの設定が書いてある。VA Documentは、回答の最初の行にある区切りの行で、どの文書のどの版をもとにした回答かを確かめる。区切りの行がないと、回答を取り込めない。
+""" + TEXT_SYNTAX + """区切りの行には、文書ID・版と、文書の種類などの設定が書いてある。VA Documentは、回答の最初の行にある区切りの行で、どの文書のどの版をもとにした回答かを確かめる。区切りの行がないと、回答を取り込めない。
 
 2　任務
 VA Documentに取り込ませるだけで、実名に戻った文書が正しい書式で出来上がるよう、記号・配置の記号・区切りの行を一字も変えずに残したまま、私の依頼に応える。
@@ -50,14 +64,7 @@ VA Documentに取り込ませるだけで、実名に戻った文書が正しい
 3　実行
 必ず達成すること：
 ・記号（〔人名Ａ〕など）は、括弧と中の字を含めて一字も変えずに書く。言い換えない。記号の中身を推測しない。文書と私の依頼にない記号を作らない（私が依頼の中で書いた記号は、文書にある記号と同じく扱う）。
-・配置の記号（:=: :-: --: :-- ->2 など）と、ヘッダー・フッターの記号（[HEADER] [FOOTER]）、改ページの記号（<<<）、目次の記号（[TOC] [TOC:2] など）は、元の行にそのまま残す（記号の後の半角空白も残す）。新しく付けるのは、私が求めたときだけとする。
-・画像の記号（[IMAGE 1]{30}）の行は、消さず、番号を変えず、新しく作らない。行の位置を動かすことと、幅の数字を変えることは構わない。
-・段落の頭の全角空白（字下げ）は、元の行にそのまま残す。新しく段落を書くときは、前後の段落に合わせて、頭に全角空白を置くかどうかを決める。
-・空行を入れない。元の文書にある空の行は、そのまま残す（空の行は、PDF で1行の空きになる）。ただし、元の文書で、同じ階層（# の数が同じ）の見出しの前に空の行を置いているときは、新しく書くその階層の見出しの前にも、空の行を1行置く（文書の先頭、<<< の直後、直前が空の行・見出しのときを除く）。
-・見出しは # の数で階層を表す（# が第１、## が１、### が(1)…）。見出しに番号を書かない。# だけの行のすぐ後に見出しを書くと、2つの見出しを1行にまとめる（「第１　１　当事者」。複合見出し）。表題・日付・宛先など、最初の見出しより前の行には # を付けない。
-・表は、| で列を区切るマークダウンの表で書く。2行目の - = : {字数} や、セルの先頭の配置の記号は、私が求めたときを除き、変えない。見出しの行の下を2重線にするときは、2行目のすべての列の - を = にする（|===|===|）。列の幅を求められたときは、2行目の列の後ろに、その列に入る字数を書く（|---{8}|---:{10}|）。すべての列に書くと、表の右端は列の幅の合計で決まる。
-・太字は **語**、傍点は *語* で書く（太字と傍点を重ねると ***語***）。元の文書の太字・傍点の記号は残し、新しく付けるのは、私が求めたときだけとする。蛍光ペンの記号（==語==）と均等割付の記号（[語]{5}）は、私が求めたときを除き、付け外ししない。斜体・水平線・引用・リンク・脚注（[^1]）・HTML タグを使わない。1つの段落は1行に書き、段落の途中で改行しない。
-・依頼が文書の書き直しである場合は、依頼した箇所以外の文字を変えない（要約・言い換えをしない）。
+""" + TEXT_RULES + """・依頼が文書の書き直しである場合は、依頼した箇所以外の文字を変えない（要約・言い換えをしない）。
 最終状態：回答を VA Documentに取り込むと、記号がすべて実名に戻り、配置と見出しの階層が元の文書と同じに保たれている。
 
 4　使えるもの・制約
@@ -170,9 +177,8 @@ def file_name(doc_id, number=1):
     return doc_id + (f"-{number}" if number > 1 else "") + EXTENSION
 
 
-def default_folder():
-    """構文ファイルだけを置く決まったフォルダ（ドキュメント\\VA Document\\構文ファイル。2026-10-24 に「構文ファイル」から
-    改めた。設定に保存場所が書いてあれば、そちらを使う）。"""
+def documents_folder():
+    """VA Document のファイルを置くフォルダ（ドキュメント\\VA Document）。"""
     docs = None
     if os.name == "nt":
         # ドキュメントのフォルダは OneDrive などに移されていることがあるので、Windows に尋ねる
@@ -181,9 +187,13 @@ def default_folder():
         buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
         if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0:   # 5 = CSIDL_PERSONAL
             docs = Path(buf.value)
-    if docs is None:
-        docs = Path.home() / "Documents"
-    return docs / "VA Document" / "構文ファイル"
+    return (docs or Path.home() / "Documents") / "VA Document"
+
+
+def default_folder():
+    """構文ファイルだけを置く決まったフォルダ（ドキュメント\\VA Document\\構文ファイル。2026-10-24 に「構文ファイル」から
+    改めた。設定に保存場所が書いてあれば、そちらを使う）。"""
+    return documents_folder() / "構文ファイル"
 
 
 # ---------- 区切りの行 ----------
@@ -200,19 +210,23 @@ def _yes(value):
 
 def separator_line(doc_id, version, settings, sheet=None):
     """区切りの行。sheet は SheetInfo（None なら、シート1つだけの文書の形）。"""
-    dt, sheet = DOC_TYPES[settings.doc_type], sheet or SheetInfo()
+    return f"==== VA Document 文書ID {doc_id} 版 {version} {separator_items(settings, sheet or SheetInfo())} ===="
+
+
+def separator_items(settings, sheet):
+    """区切りの行の、設定とシートの項目（テンプレートの区切りの行と共通）。"""
+    dt = DOC_TYPES[settings.doc_type]
     orientation = f" 向き {ORIENTATION_LABELS[sheet.orientation]}" if sheet.kind == TABLE_SHEET else ""
     name = f" 名前「{sheet.name}」" if sheet.name else ""
-    return (f"==== VA Document 文書ID {doc_id} 版 {version} "
-            f"種類 {dt.label} ページ番号 {PAGE_NUMBER_LABELS[settings.page_number]} "
+    return (f"種類 {dt.label} ページ番号 {PAGE_NUMBER_LABELS[settings.page_number]} "
             f"行番号 {_yes(settings.line_numbers)} 番号1字 {_yes(settings.one_width)} "
             f"ページ番号連続 {_yes(settings.page_continued)} 見出し番号連続 {_yes(settings.heading_continued)} "
-            f"目次全シート {_yes(settings.toc_all)} シート {sheet.number} 順 {sheet.order}/{sheet.total} 内容 {SHEET_LABELS[sheet.kind]}{orientation}{name} ====")
+            f"目次全シート {_yes(settings.toc_all)} シート {sheet.number} 順 {sheet.order}/{sheet.total} 内容 {SHEET_LABELS[sheet.kind]}{orientation}{name}")
 
 
 def has_separator(text):
-    """文章に、構文ファイルの区切りの行があるか（行ごとに見る）。"""
-    return any(SEPARATOR_RE.match(ln) for ln in text.splitlines())
+    """文章に、構文ファイル・テンプレートの区切りの行があるか（行ごとに見る）。"""
+    return any(SEPARATOR_RE.match(ln) or TEMPLATE_SEPARATOR_RE.match(ln) for ln in text.splitlines())
 
 
 def parse_separator_line(line):
@@ -224,7 +238,15 @@ def parse_separator_line(line):
     m = SEPARATOR_RE.match(line)
     if not m:
         return None
-    pairs = _pairs(m)
+    return m.group(1), int(m.group(2)), parse_items(m.group(3))[0]
+
+
+def parse_items(rest):
+    """区切りの行の、設定とシートの項目（separator_items の字）を読み、(設定〔種類が読めなければ None〕, SheetInfo) を返す。"""
+    return _parse_settings(_pairs(rest)), _parse_sheet(rest)
+
+
+def _parse_settings(pairs):
     settings = None
     by_label = {d.label: d.key for d in DOC_TYPES.values()}
     if pairs.get("種類") in by_label:
@@ -234,19 +256,22 @@ def parse_separator_line(line):
         settings = Settings(by_label[pairs["種類"]], page, pairs.get("行番号") == YES, pairs.get("番号1字") == YES,
                             pairs.get("ページ番号連続") != NO, pairs.get("見出し番号連続") == YES,
                             pairs.get("目次全シート") != NO)
-    return m.group(1), int(m.group(2)), settings
+    return settings
 
 
-def _pairs(m):
-    """区切りの行（SEPARATOR_RE の結果）の、版より後ろの項目 {項目: 値}（シートの名前は除く）。"""
-    words = _NAME_RE.sub("", m.group(3)).split()
+def _pairs(rest):
+    """区切りの行の、設定とシートの項目の字 rest を分けた {項目: 値}（シートの名前は除く）。"""
+    words = _NAME_RE.sub("", rest).split()
     return dict(zip(words[0::2], words[1::2]))
 
 
 def parse_sheet_info(line):
     """区切りの行の、シートの項目（SheetInfo）。読めない値は、はじめの値とする。"""
-    m = SEPARATOR_RE.match(line)
-    pairs, info = _pairs(m), SheetInfo()
+    return _parse_sheet(SEPARATOR_RE.match(line).group(3))
+
+
+def _parse_sheet(rest):
+    pairs, info = _pairs(rest), SheetInfo()
     if _NUMBER_RE.fullmatch(pairs.get("シート", "")):
         info.number = int(pairs["シート"])
     order = _ORDER_RE.fullmatch(pairs.get("順", ""))
@@ -254,7 +279,7 @@ def parse_sheet_info(line):
         info.order, info.total = int(order.group(1)), int(order.group(2))
     info.kind = {v: k for k, v in SHEET_LABELS.items()}.get(pairs.get("内容"), TEXT_SHEET)
     info.orientation = {v: k for k, v in ORIENTATION_LABELS.items()}.get(pairs.get("向き"), PORTRAIT)
-    name = _NAME_RE.search(m.group(3))
+    name = _NAME_RE.search(rest)
     info.name = name.group(1) if name else ""
     return info
 
@@ -285,17 +310,40 @@ def is_prompt(lines):
     return "ツール「VA Document」" in text or "1　状況" in text
 
 
-def parse_text(text):
-    """構文ファイル・AI の回答を読み、Content を返す。区切りの行がなければ NoSeparator を出す。"""
+def parse_text(text, inner=0):
+    """構文ファイル・AI の回答を読み、Content を返す。区切りの行がなければ NoSeparator を出す。
+
+    inner は、文書の字としてある ``` の行の数。AI の回答を読むときは、今の文書の数を渡す（その数だけは文書の字とみなし、次の ``` を
+    コードブロックの閉じとする）。VA Document が書いた構文ファイル（AI への指示が付き、コードブロックに入っていない）では、``` は
+    すべて文書の字である。Ver520 までは、どちらでも最初の ``` から下を捨てていたため、開き直すと文章が消えた（2026-12-27）。"""
     lines = text.lstrip("﻿").splitlines()
     at = next((k for k, ln in enumerate(lines) if SEPARATOR_RE.match(ln)), None)
     if at is None:
         raise NoSeparator("区切りの行（「==== VA Document 文書ID …」の行）が見つかりません。")
     doc_id, version, settings = parse_separator_line(lines[at])
+    if is_prompt(lines[:at]) and not any(FENCE_RE.match(ln) for ln in lines[:at]):
+        inner = None
+    elif fence_count(lines[:at]):           # コードブロックに入っている。AI が文書の ``` を減らしても、最後の1つは閉じとする
+        inner = min(inner, max(fence_count(lines[at + 1:]) - 1, 0))
+    body, dropped = body_lines(lines[at + 1:], inner)
+    prompt = "\n".join(lines[:at]).rstrip() + "\n" if is_prompt(lines[:at]) else None
+    return Content(doc_id, version, settings, body, prompt, dropped, parse_sheet_info(lines[at]))
+
+
+def fence_count(lines):
+    """コードブロックの記号（``` か ~~~）の行の数。"""
+    return sum(1 for ln in lines if FENCE_RE.match(ln))
+
+
+def body_lines(lines, inner=0):
+    """区切りの行より下の行から、(文書の行, 除いた AI の目印の行) を取り出す（コードブロックの閉じの記号から下と、前後の空の行は除く）。
+    inner は、文書の字とみなす ``` の行の数（parse_text）。None なら、すべて文書の字とみなす。"""
     body, dropped = [], []
-    for ln in lines[at + 1:]:
-        if FENCE_RE.match(ln):    # コードブロックの閉じの記号。ここから下は AI の結びの文
-            break
+    for ln in lines:
+        if inner is not None and FENCE_RE.match(ln):
+            if inner == 0:          # コードブロックの閉じの記号。ここから下は AI の結びの文
+                break
+            inner -= 1
         if AI_MARKER_RE.match(ln):
             dropped.append(ln.strip())
             continue
@@ -304,8 +352,7 @@ def parse_text(text):
         body.pop()
     while body and not body[0].strip():
         body.pop(0)
-    prompt = "\n".join(lines[:at]).rstrip() + "\n" if is_prompt(lines[:at]) else None
-    return Content(doc_id, version, settings, body, prompt, dropped, parse_sheet_info(lines[at]))
+    return body, dropped
 
 
 def split_answers(text):
@@ -319,8 +366,14 @@ def split_answers(text):
 
 
 def read_file(path):
+    """構文ファイルを読む。AI の回答で上書きしたもの（コードブロックに入っている）では、最後の ``` を閉じとみなす（今の文書と比べられ
+    ないので、文書の字が残る側にする）。コードブロックに入っていなければ、``` はすべて文書の字である。"""
     with open(path, encoding="utf-8-sig") as f:
-        return parse_text(f.read())
+        text = f.read()
+    lines = text.splitlines()
+    at = next((k for k, ln in enumerate(lines) if SEPARATOR_RE.match(ln)), len(lines))
+    fences = fence_count(lines[at + 1:])
+    return parse_text(text, max(fences - 1, 0) if fence_count(lines[:at]) else fences)
 
 
 def write_file(path, text):

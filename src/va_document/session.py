@@ -14,7 +14,7 @@ import copy
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import editing, pdffile, vamd
+from . import editing, pdffile, template, vamd
 from .doctypes import TEXT_SHEET, doc_type_for
 from .document import IMAGE_MAX
 from .files import replace_files, stamp
@@ -352,6 +352,13 @@ class Session(OpeningMixin):
         self.cfg.remember_pdf_folder(pdf_path.parent)
         self.cfg.remember_settings(self.settings)
 
+    def save_template(self, path, text=None):
+        """今の文書を、テンプレート（.vamt。template.py）として書き出す。文書の PDF・構文ファイル・保存の状態は変えない。閲覧だけで
+        開いた文書でもできる。"""
+        self.put_text(text)
+        self.pseudonymize_sheets()
+        replace_files([(Path(path), template.build(self.settings, self.sheets).encode("utf-8"))])
+
     # ---------- 画像（[IMAGE 1]{30}。2026-10-29 班長決定） ----------
 
     def image_numbers(self):
@@ -663,8 +670,9 @@ class Session(OpeningMixin):
 
     def review_answer(self, answer_text, current_text):
         """AI の回答を読み、今の文章と比べる。(Content, Review) を返す（文書ID 違い・区切りの行なしは例外）。"""
-        content = vamd.parse_text(answer_text)
-        r = vamd.review(content, self.doc_id, self.version, self.body(current_text).splitlines(), self.dictionary,
+        old = self.body(current_text).splitlines()
+        content = vamd.parse_text(answer_text, vamd.fence_count(old))
+        r = vamd.review(content, self.doc_id, self.version, old, self.dictionary,
                         self.images)
         r.older = self._is_older(content)
         return content, r

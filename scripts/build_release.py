@@ -67,6 +67,15 @@ def build(version: str) -> Path:
         raise SystemExit(f"src\\va_document\\__init__.py の版（{__version__}）が {version} と合いません。")
 
     stage = ROOT / f"release_{version}" / f"VA_Document_{version}"
+    if (stage / exe.name).exists():
+        # 実行ファイルを開いたまま作り直すと、ほかのファイルだけが消えて止まる（2026-12-27）。消す前に確かめる
+        try:
+            os.chmod(stage / exe.name, stat.S_IWRITE)
+            with open(stage / exe.name, "r+b"):
+                pass
+        except PermissionError:
+            raise SystemExit(f"{stage / exe.name} が使用中です。VA Document を閉じてから、もう一度実行してください"
+                             "（何も消していません）。") from None
     if stage.exists():
         shutil.rmtree(stage, onexc=_clear_readonly)
     (stage / "マニュアル").mkdir(parents=True)

@@ -8,6 +8,7 @@ from collections import Counter
 
 from pypdf import PdfReader
 
+from .cleanup import clean_lines
 from .doctypes import TEXT_SHEET, doc_type_for
 from .document import parse
 from .pdffile import page_numbers, read_id, read_sheets
@@ -117,7 +118,7 @@ def _read_texts(sheets, settings):
         if s.kind == TEXT_SHEET:
             if not settings.heading_continued:
                 counters = [0] * 9
-            source = Source(s.text.split("\n"), dt, counters, marks)
+            source = Source(clean_lines(s.text)[0], dt, counters, marks)     # PDF と同じく、整形してから比べる
         sources.append(source)
         heads = [e for _, e in toc_entries(source.paras, MAX_LEVEL)] if source is not None else []
         entries.append([sheet_entry(mark_tokens(s.name, marks)), *heads] if settings.toc_all else [])

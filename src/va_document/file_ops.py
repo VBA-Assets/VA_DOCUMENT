@@ -1,4 +1,4 @@
-"""ファイルの操作：開く・保存（PDF と構文ファイルを同じ版で）・閉じる・印刷。
+"""ファイルの操作：開く・保存（PDF と構文ファイルを同じ版で）・テンプレートとして保存・閉じる・印刷。
 
 メインの画面（app.MainWindow）の部品（mixin）。
 """
@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
-from . import APP_NAME, config, editing, errors, images, naiyou, printing, vamd
+from . import APP_NAME, config, editing, errors, images, naiyou, printing, template, vamd
 from .busy import busy
 from .dialogs import InUseDialog, MissingDialog, NaiyouDialog, PrintDialog, SheetsMissingDialog, VamdMissingDialog
 from .doctypes import PAGE_NUMBER_LABELS, PAGE_NUMBER_NONE, TABLE_SHEET, TEXT_SHEET
@@ -23,9 +23,10 @@ from .table import tablefile
 # （テキストとして読むと文字化けする）は出さない（2026-10-27 班長決定。「すべてのファイル」を既定にする案と比べた）。
 # Word の文書（.docx）は Ver420 から（2026-11-24 班長指示。古い形式の .doc は開けない）
 OPEN_FILETYPES = [
-    ("開けるファイル（構文ファイル・書式付きファイル・Word の文書・Excel・CSV・テキストファイル・マークダウン）",
-     f"*{vamd.EXTENSION} *.pdf *.docx *.xlsx *.xlsm *.csv *.tsv *.txt *.md"),
-    ("VA Document（構文ファイル・書式付きファイル）", f"*{vamd.EXTENSION} *.pdf"), ("Word の文書", "*.docx"),
+    ("開けるファイル（構文ファイル・書式付きファイル・テンプレート・Word の文書・Excel・CSV・テキストファイル・マークダウン）",
+     f"*{vamd.EXTENSION} *.pdf *{template.EXTENSION} *.docx *.xlsx *.xlsm *.csv *.tsv *.txt *.md"),
+    ("VA Document（構文ファイル・書式付きファイル）", f"*{vamd.EXTENSION} *.pdf"),
+    ("テンプレート", f"*{template.EXTENSION}"), ("Word の文書", "*.docx"),
     ("Excel・CSV・TSV", "*.xlsx *.xlsm *.csv *.tsv"), ("テキストファイル・マークダウン", "*.txt *.md"),
     ("すべてのファイル", "*.*")]
 
@@ -37,7 +38,8 @@ OLD_FORMATS = {
     tablefile.OLD_EXCEL_EXTENSION: "古い形式の Excel のファイル（.xls）は開けません。Excel で開き、［名前を付けて保存］で .xlsx の"
                                    "形式にしてから、開いてください。"}
 # エクスプローラーから落として開けるファイルの拡張子（［開く］の「開けるファイル」と同じ）
-DROP_SUFFIXES = (vamd.EXTENSION, ".pdf", ".docx", ".txt", ".md") + tablefile.EXTENSIONS + tablefile.EXCEL_EXTENSIONS
+DROP_SUFFIXES = ((vamd.EXTENSION, ".pdf", template.EXTENSION, ".docx", ".txt", ".md") + tablefile.EXTENSIONS
+                 + tablefile.EXCEL_EXTENSIONS)
 # 落としたファイルの一覧（tkdnd の文字列。空白を含むパスは {} で囲まれる）
 _DROP_PATH_RE = re.compile(r"\{([^}]*)\}|(\S+)")
 
@@ -46,6 +48,14 @@ def dropped_paths(data):
     """落としたファイルのパスの一覧。Tcl の splitlist はバックスラッシュを解釈して Windows のパスを壊すので、
     {} と空白だけで分ける（VA FAX の _parse_dropped_paths と同じ）。"""
     return [braced or bare for braced, bare in _DROP_PATH_RE.findall(data)]
+
+
+def start_in(*folders):
+    """ファイルを選ぶ画面の、最初に出すフォルダの指定（folders のうち、今もある最初のもの。どれもなければ、Windows に任せる）。Windows が覚える前回の
+    フォルダはアプリに1つなので、指定しないと、テンプレートを保存した後に、PDF の保存や［開く］の画面までテンプレートのフォルダで
+    開く。そのため、前回のフォルダを種類ごとに覚えて指定する（2026-12-27 班長決定）。"""
+    found = next((f for f in folders if f and Path(f).is_dir()), None)
+    return {"initialdir": found} if found else {}
 
 
 class FileMixin:
@@ -107,7 +117,7 @@ class FileMixin:
         path = Path(paths[0])
         if path.is_dir() or path.suffix.lower() not in DROP_SUFFIXES:
             messagebox.showinfo(APP_NAME, f"このファイルは開けません：{path.name}\n開けるのは、構文ファイル（{vamd.EXTENSION}）・"
-                                "書式付きファイル（.pdf）・Word の文書（.docx）・Excel（.xlsx・.xlsm）・CSV・TSV・"
+                                f"書式付きファイル（.pdf）・テンプレート（{template.EXTENSION}）・Word の文書（.docx）・Excel（.xlsx・.xlsm）・CSV・TSV・"
                                 "テキストファイル（.txt）・マークダウン（.md）です。",
                                 parent=self)
             return
@@ -118,8 +128,11 @@ class FileMixin:
     def on_open(self):
         if not self._confirm_discard():
             return
-        path = filedialog.askopenfilename(parent=self, title="開く", filetypes=OPEN_FILETYPES)
+        path = filedialog.askopenfilename(parent=self, title="開く", filetypes=OPEN_FILETYPES,
+                                          **start_in(self.cfg.open_folder, *self.cfg.pdf_folders[:1]))
         if path:
+            self.cfg.open_folder = str(Path(path).parent)
+            config.save(self.cfg)
             self.open_path(Path(path))
 
     def open_path(self, path):
@@ -149,6 +162,10 @@ class FileMixin:
             self._load_text(text)
             if self.preview_shown():
                 self._layout_pages(keep=False)     # 開いた文書は、1ページ目の上から表示する（隠していれば、出したときに並べる）
+        if path.suffix.lower() == template.EXTENSION and self.session.unassigned_tokens():
+            # 記入欄（「（未入力）」の行）が見えるように、この文書の間、仮名リストを出す（設定は変えない）
+            self._ai_forced = True
+            self._sync_ai_area()
         for m in result.messages:
             messagebox.showinfo(APP_NAME, m, parent=self)
         self.status.configure(text=f"開きました：{path.name}{result.note}")
@@ -161,7 +178,7 @@ class FileMixin:
         if suffix == ".pdf":
             return self._open_pdf(path)
         s = self.session
-        open_ = (s.open_docx if suffix == ".docx" else s.open_table if suffix in tablefile.EXTENSIONS
+        open_ = (s.open_template if suffix == template.EXTENSION else s.open_docx if suffix == ".docx" else s.open_table if suffix in tablefile.EXTENSIONS
                  else s.open_excel if suffix in tablefile.EXCEL_EXTENSIONS else s.open_text)
         with busy(self):
             return open_(path)
@@ -325,6 +342,62 @@ class FileMixin:
                                    f"構文（VAMD）：{self.session.vamd_path.name}")
         return True
 
+    def on_save_template(self):
+        """［テンプレートとして保存…］：文書のすべてのシートを、記号のまま、テンプレート（.vamt）に書き出す（2026-12-27 班長決定。
+        仕様.md の9.4）。保存した文書でも使える。今の文書の PDF・構文ファイル・保存の状態は変えない。見えているものをそのまま書くので、
+        確認の画面は出さない。"""
+        self.commit_cell()
+        if self.is_blank():
+            return False
+        text = self.real_text()
+        self.session.put_text(text)
+        self.session.pseudonymize_sheets()
+        if any(vamd.has_separator(s.body()) for s in self.session.sheets):
+            messagebox.showerror(APP_NAME, "文書の中に、区切りの行（==== VA Document …）があります。このまま書き出すと、開いたときに"
+                                 "シートの境目を取り違えるので、保存しません。その行を消してから、もう一度保存してください。", parent=self)
+            return False
+        path = self._ask_template_path()
+        if path is None:
+            return False
+        try:
+            self.session.save_template(path)
+        except OSError as e:
+            self.errors.record(e, "テンプレートとして保存")
+            messagebox.showerror(APP_NAME, f"テンプレートを保存できませんでした。\n{errors.describe(e)}", parent=self)
+            return False
+        self.cfg.template_folder = str(path.parent)
+        config.save(self.cfg)
+        note = "画像は入りません。画像の印だけが残ります。" if self.session.image_numbers() else ""
+        self.status.configure(text=f"テンプレートを保存しました：{path.name}　{note}".rstrip())
+        return True
+
+    def _ask_template_path(self):
+        """テンプレートの保存先を尋ねる（やめたら None）。最初に出すのは、前にテンプレートを保存したフォルダ。"""
+        start = start_in(self.cfg.template_folder)
+        if not start:
+            folder = vamd.documents_folder() / template.FOLDER
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError:             # 作れなければ、Windows に任せる
+                pass
+            start = start_in(str(folder))
+        while True:
+            chosen = filedialog.asksaveasfilename(parent=self, title="テンプレートとして保存", defaultextension=template.EXTENSION,
+                                                  filetypes=[("テンプレート", f"*{template.EXTENSION}")], **start)
+            if not chosen:
+                return None
+            path = Path(chosen)
+            if path.suffix.lower() != template.EXTENSION:       # ほかの拡張子を書いたとき、そのファイルを上書きしない
+                path = path.with_name(path.name + template.EXTENSION)
+                if path.exists() and not messagebox.askyesno(APP_NAME, f"{path.name} は、すでにあります。上書きしますか？",
+                                                             default=messagebox.NO, parent=self):
+                    continue
+            if path.parent.resolve() == Path(self.cfg.vamd_folder).resolve():
+                messagebox.showwarning(APP_NAME, "構文ファイルのフォルダには、テンプレートを保存しないでください。AI に渡す構文ファイルと"
+                                       "混ざってしまいます。", parent=self)
+                continue
+            return path
+
     def _check_overwrite(self):
         """ほかの場所から開いた構文ファイルを、設定の保存場所に保存するとき、同じ文書の構文ファイルが既にあれば、上書きしてよいかを
         尋ねる（2026-12-15）。保存してよければ True。"""
@@ -390,7 +463,9 @@ class FileMixin:
         return messagebox.askyesno(APP_NAME, f"画像のない画像の記号があります：{names}\n\n"
                                    "書式付きファイル（PDF）が見つからずに開いた文書や、別の文書から写した行では、画像が"
                                    "戻りません。このまま保存すると、その所は空けたまま保存します。"
-                                   "画像を入れ直すときは、その行を消して［画像］で入れてください。\n\n"
+                                   "画像を入れるときは、テキストでは、その行にカーソルを置いて［画像］を押し、［別の画像に差し替える］を選んで"
+                                   "ください。テーブルでは、そのセルを選んで［図］を押してください（どちらも、大きさと位置はそのまま"
+                                   "です）。要らなければ、記号を消してください。\n\n"
                                    "このまま保存しますか？", default=messagebox.NO, parent=self)
 
     def _check_naiyou(self, text):
@@ -451,7 +526,8 @@ class FileMixin:
         # 画面の題は、画面の「書式付き（PDF）ファイル」の呼び方にそろえる（2026-10-26 班長指示）
         while True:
             path = filedialog.asksaveasfilename(parent=self, title="書式付き（PDF）ファイルの保存先", defaultextension=".pdf",
-                                                filetypes=[("PDF", "*.pdf")])
+                                                filetypes=[("PDF", "*.pdf")],
+                                                **start_in(*self.cfg.pdf_folders[:1]))
             if not path:
                 return None
             path = Path(path)

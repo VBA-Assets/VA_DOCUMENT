@@ -163,7 +163,7 @@ class RibbonMixin:
             self.ai_ribbon.set_min_height(height - frame)
 
     def _build_menu(self):
-        """メニューバーの「ファイル」（開く・保存・閉じる・印刷・オプション）と「ヘルプ」（診断情報をコピー・VA Document
+        """メニューバーの「ファイル」（開く・保存・テンプレートとして保存・閉じる・印刷・オプション）と「ヘルプ」（診断情報をコピー・VA Document
         について）。ほかの操作はリボンに置く。［オプション］は、リボンから外し、「ファイル」からだけ開く（2026-11-14 班長指示。項目の名前の「…」は、
         画面が開くことを示す。VA Case の「この PC の設定…」と同じ）。
 
@@ -176,6 +176,8 @@ class RibbonMixin:
         # ［オプション…］は一番下に置く。［印刷…］は、2026-12-14 班長決定で、リボンに移したときに足した。「…」は画面が開くもの
         f.add_command(label="開く…", command=lambda: self.on_open(), accelerator="Ctrl+O")
         f.add_command(label="保存", command=lambda: self.on_save(), accelerator="Ctrl+S")
+        # ［テンプレートとして保存…］は、書面を作るたびに使うものではないので、リボンには置かない（2026-12-27 班長決定）
+        f.add_command(label="テンプレートとして保存…", command=lambda: self.on_save_template())
         f.add_command(label="閉じる", command=lambda: self.on_close_document(), accelerator="Ctrl+W")
         f.add_command(label="印刷…", command=lambda: self.on_print(), accelerator="Ctrl+P")
         f.add_separator()
