@@ -5,7 +5,7 @@
   ファイルの操作（file_ops.py：開く・保存・閉じる・印刷）、AI 連携（ai_ops.py：仮名化・コピー・取り込み）、
   ナビゲーション（navigation.py：シートと見出しの一覧。見出しの範囲の操作は outline.py）、欄の並びと幅（panes.py：ナビゲーション・
   プレビューを出す・隠す）、シートの切り替え・追加・削除（sheet_ops.py）、直前の設定の繰り返し（repeat.py：F4）。
-・文書はシート（テキスト・テーブル）の並びで、右の編集の欄・リボンは、今のシートの種類で替わる。テーブルの欄は table/pane.py
+・文書はシート（テキスト・テーブル）の並びで、編集の欄・リボンは、今のシートの種類で替わる。テーブルの欄は table/pane.py
   （Ver500）。「エディター」は、テキストのシートの入力欄のこと。
 ・エディターは常に仮名（記号）で表示し、実名は確認表示で見る（2026-10-24 班長決定）。
 ・確認表示は、組んだ PDF（メモリの中で作る）のページを画像にして表示する。文章を一時ファイルに書かない。
@@ -281,11 +281,11 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
     # ======================================================================
 
     def _build(self):
-        """上にリボン（ウィンドウの幅いっぱい。Word や PDF のツールと同じ）、その下の左にプレビュー、右に入力欄を置く
-        （2026-10-30 班長決定。それまでは、左のプレビューをウィンドウの上下いっぱいに置き、リボンは右の入力欄の上に
-        置いていた。リボンが右の構文ファイルの名前の下にあり、PDF にも関わる「ファイル」の組が、構文ファイルだけの
+        """上にリボン（ウィンドウの幅いっぱい。Word や PDF のツールと同じ）、その下の左に入力欄、右にプレビューを置く
+        （左右は 2026-12-30 班長決定。それまでは逆だった。リボンは 2026-10-30 班長決定。それまでは、左のプレビューを
+        ウィンドウの上下いっぱいに置き、リボンは右の入力欄の上に置いていた。リボンが右の構文ファイルの名前の下にあり、PDF にも関わる「ファイル」の組が、構文ファイルだけの
         操作に見えたため）。左右の上には、それぞれのファイルの名前と、そのファイルの操作のボタンを置く。
-        リボンの「表示」の［ナビゲーション］にチェックを入れたときだけ、プレビューの左（一番左）に見出しの一覧を出す
+        リボンの「表示」の［ナビゲーション］にチェックを入れたときだけ、入力欄の左（一番左）に見出しの一覧を出す
         （2026-11-24 班長指示。navigation.py）。プレビューも、［プレビュー］にチェックを入れたときだけ出す（同日 班長指示。
         欄の並びと幅は panes.py）。"""
         self._build_menu()
@@ -293,10 +293,10 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self.panes = panes = tk.PanedWindow(self, orient="horizontal", sashwidth=6, bd=0)
         panes.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self._build_navigation(panes)
-        # 左：プレビュー
+        # 右：プレビュー
         self._preview_pane = preview = ttk.Frame(panes)
         self._build_preview(preview)
-        # 右：入力欄。下の部品から順に置く（入力欄が残りの高さを使う）
+        # その左：入力欄。下の部品から順に置く（入力欄が残りの高さを使う）
         self._work_pane = work = ttk.Frame(panes)
         panes.add(work, minsize=EDITOR_MIN_WIDTH, stretch="always")
         if self.cfg.preview_visible:
@@ -316,6 +316,7 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self._build_dictionary_list(rows)
         self._build_editor(rows)
         self._init_list_pane()
+        preview.lift()      # Tab キーで動く順を、欄の並び（ナビゲーション・入力欄・プレビュー）にそろえる
 
     def _build_preview(self, preview):
         """プレビュー（PDF の名前・ページの番号、ページを並べる canvas。今のシートのページだけを出す）。ページはいつも欄の幅に合わせ、

@@ -1,10 +1,10 @@
-"""左右の欄（ナビゲーション・プレビュー・エディター）の並びと幅（2026-11-24 班長指示）と、仮名リストの高さ。
+"""左右の欄（ナビゲーション・エディター・プレビュー）の並びと幅（2026-11-24 班長指示）と、仮名リストの高さ。
 
 メインの画面（app.MainWindow）の部品（mixin）。self.panes（tk.PanedWindow）・self._nav_pane・self._preview_pane・
 self._work_pane は MainWindow が持つ。
 
-・欄は左から、ナビゲーション（［ナビゲーション］にチェックを入れたときだけ）、プレビュー（［プレビュー］にチェックを入れた
-  ときだけ）、エディター（いつも）の順に並べる。
+・欄は左から、ナビゲーション（［ナビゲーション］にチェックを入れたときだけ）、エディター（いつも）、プレビュー（［プレビュー］に
+  チェックを入れたときだけ）の順に並べる（2026-12-30 班長決定。それまでは、プレビューがナビゲーションとエディターの間にあった）。
 ・ナビゲーションを出す・隠すときは、エディターの幅を変えず、プレビューの幅で加減する（プレビューを隠していれば、エディターの
   幅で加減する）。プレビューを出す・隠すときは、ナビゲーションの幅を変えず、エディターの幅で加減する。
 ・仮名リストは、編集の欄の下に置き、間の境目をドラッグして高さを変える（self._work_rows。2026-12-15 班長指示）。
@@ -21,7 +21,7 @@ PREVIEW_DEFAULT_WIDTH = 620     # プレビューを初めて出すときの幅�
 EDITOR_MIN_WIDTH = 560          # エディターの幅の最小（画素）
 EDITOR_MIN_HEIGHT = 150         # エディターの高さの最小（画素）
 LIST_ROWS = 4                   # 仮名リストの既定の高さ（語の行の数）。最小は1行
-SASH_RESTORE_SECONDS = 1.5      # 起動から、欄の幅を置き直す間（秒）
+SASH_RESTORE_SECONDS = 1.5      # 画面が動き始めてから、欄の幅を置き直す間（秒）
 
 
 class PaneMixin:
@@ -34,33 +34,27 @@ class PaneMixin:
         """プレビューを出しているか。"""
         return self._pane_shown(self._preview_pane)
 
-    def _first_pane_after_nav(self):
-        """ナビゲーションの右に来る欄（プレビューを出していればプレビュー、隠していればエディター）。"""
-        return self._preview_pane if self.preview_shown() else self._work_pane
-
     def _pane_widths(self):
         """出している欄の今の幅 {"nav": 画素, "preview": 画素}（出していない欄は入れない）。"""
-        sash = int(self.panes.cget("sashwidth"))
-        out, left, k = {}, 0, 0
-        for name, pane in (("nav", self._nav_pane), ("preview", self._preview_pane)):
-            if self._pane_shown(pane):
-                x = self.panes.sash_coord(k)[0]
-                out[name] = x - left
-                left, k = x + sash, k + 1
+        out = {}
+        if self.nav_shown():            # ナビゲーションの右の境目は、いつも最初の境目
+            out["nav"] = self.panes.sash_coord(0)[0]
+        if self.preview_shown():        # プレビューの左の境目は、いつも最後の境目
+            sash = int(self.panes.cget("sashwidth"))
+            out["preview"] = self.panes.winfo_width() - self.panes.sash_coord(len(out))[0] - sash
         return out
 
     def _place_panes(self, nav=None, preview=None):
         """出している欄の幅を、ナビゲーション nav・プレビュー preview（画素。None なら今の幅のまま）にする。エディターは
-        残りの幅。境目は右から置く（左から置くと、右の境目が狙った位置まで動かないことがあった）。"""
+        残りの幅。境目は右から置く（ウィンドウに入りきらないときは、後で置くナビゲーションの幅が残り、プレビューが狭まる）。"""
         widths = self._pane_widths()
         sash = int(self.panes.cget("sashwidth"))
-        places, x = [], 0
-        for name, width in (("nav", nav), ("preview", preview)):
-            if name not in widths:
-                continue
-            x += widths[name] if width is None else width
-            places.append((len(places), x))
-            x += sash
+        places = []
+        if "nav" in widths:
+            places.append((0, widths["nav"] if nav is None else nav))
+        if "preview" in widths:
+            width = widths["preview"] if preview is None else preview
+            places.append((len(places), self.panes.winfo_width() - width - sash))
         try:
             for k, x in reversed(places):
                 if self.panes.sash_coord(k)[0] != x:
@@ -69,7 +63,7 @@ class PaneMixin:
             pass
 
     def _add_preview_pane(self, width):
-        self.panes.add(self._preview_pane, before=self._work_pane, minsize=PREVIEW_MIN_WIDTH, width=width,
+        self.panes.add(self._preview_pane, after=self._work_pane, minsize=PREVIEW_MIN_WIDTH, width=width,
                        stretch="always")
 
     def on_toggle_preview(self):
@@ -159,13 +153,19 @@ class PaneMixin:
     # ---------- 起動したときに戻す・閉じるときに覚える ----------
 
     def _restore_panes(self):
-        """前回の欄の幅を戻す。起動直後は大きさが何度か変わるので、起動から少しの間は、欄の大きさが変わるたびに置き直す。"""
+        """前回の欄の幅を戻す。起動直後は大きさが何度か変わるので、少しの間は、欄の大きさが変わるたびに置き直す。
+        その間は、画面が動き始めてから（最初の after_idle から）数える。ウィンドウを作る所から数えると、起動に時間のかかる PC では、
+        大きさが決まる前に終わり、覚えた幅に戻らなかった（2026-12-30）。"""
         if not (self.nav_shown() or (self.preview_shown() and self.cfg.preview_width > 0)):
             return
-        self._sash_until = time.monotonic() + SASH_RESTORE_SECONDS
+        self._sash_until = float("inf")
+
+        def start():
+            self._sash_until = time.monotonic() + SASH_RESTORE_SECONDS
+            self._place_sash()
         for widget in (self.panes, self._preview_pane, self._work_pane, self._nav_pane):
             widget.bind("<Configure>", self._place_sash, add="+")
-        self.after_idle(self._place_sash)
+        self.after_idle(start)
 
     def _place_sash(self, event=None):
         if self._sash_until is None or time.monotonic() > self._sash_until:

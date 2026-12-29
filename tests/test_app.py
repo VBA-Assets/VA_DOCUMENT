@@ -10,7 +10,7 @@ tk = pytest.importorskip("tkinter")
 
 from tkinter import messagebox, ttk  # noqa: E402
 
-from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, preview, theme, tooltip, vamd  # noqa: E402
+from va_document import ai_ops, app, clipboard, config, diagnostics, file_ops, panes, preview, theme, tooltip, vamd  # noqa: E402
 from va_document.navigation import NAV_DEFAULT_WIDTH  # noqa: E402
 from va_document.document import (BULLET_MARK, CENTER_MARK, HEADING_BUTTON_MARK, PAGE_BREAK_MARK,  # noqa: E402
                                   LEFT_MARK, RIGHT_MARK)
@@ -1336,25 +1336,30 @@ def test_window_position_is_restored(tmp_path):
               f"cfg = config.load(); cfg.vamd_folder = {str(tmp_path)!r}\n"
               "w = app.MainWindow(cfg=cfg)\n")
     first = common + ("w.geometry('1100x720+60+70'); w.update()\n"
-                      "w.panes.sash_place(0, 500, 0); w.update()\n"
+                      "w.panes.sash_place(0, w.panes.winfo_width() - 486, 0); w.update()\n"
                       "w._work_rows.sash_place(0, 0, w._work_rows.winfo_height() - 206); w.update()\n"
                       "w._work_rows.event_generate('<ButtonRelease-1>'); w.update()\n"
                       "w.doc_type_box.set('内容証明'); w.page_number_box.set('右上'); w.on_settings_changed()\n"
                       "w.on_close()\n")
     second = common + ("w.after(2000, w.quit); w.mainloop()\n"
-                       "print(w.geometry()); print(w.panes.sash_coord(0)[0]);"
+                       "print(w.geometry()); print(w._preview_pane.winfo_width());"
                        "print(w.session.settings.doc_type, w.session.settings.page_number);"
                        "print(w._dictionary_frame.winfo_height()); w.destroy()\n")
     first = first.replace("w = app", "cfg.nav_visible = False\nw = app")      # はじめは、ナビゲーションを隠した形で確かめる
     subprocess.run([sys.executable, "-c", first], check=True, timeout=60)
     saved = json.loads(settings.read_text(encoding="utf-8"))
     assert saved["window_geometry"] == "1100x720+60+70" and saved["window_zoomed"] is False
-    assert abs(saved["preview_width"] - 500) <= 2
+    assert abs(saved["preview_width"] - 480) <= 2
     out = subprocess.run([sys.executable, "-c", second], check=True, timeout=60, capture_output=True, text=True).stdout
-    geometry, sash, doc_type, page_number, list_height = out.split()
+    geometry, preview, doc_type, page_number, list_height = out.split()
     # 仮名リストの高さも戻す（2026-12-15 班長指示）
     assert abs(saved["list_height"] - 200) <= 2 and int(list_height) == saved["list_height"]
-    assert geometry == "1100x720+60+70" and abs(int(sash) - 500) <= 2
+    assert geometry == "1100x720+60+70" and abs(int(preview) - 480) <= 2
+    # 起動に時間がかかっても、覚えた幅に戻る（置き直す間は、画面が動き始めてから数える。2026-12-30）
+    slow = common + ("import time; time.sleep(1.7); w.after(2000, w.quit); w.mainloop()\n"
+                     "print(w._preview_pane.winfo_width()); w.destroy()\n")
+    out = subprocess.run([sys.executable, "-c", slow], check=True, timeout=60, capture_output=True, text=True).stdout
+    assert abs(int(out) - 480) <= 2
     # 文書の種類・ページ番号も、前回の設定で始まる
     assert (doc_type, page_number) == ("Naiyou", "TopRight")
     # ナビゲーションを出して閉じたら、次の起動でも、同じ幅のナビゲーションと同じ幅のプレビューで出す（2026-11-24）
@@ -1362,7 +1367,7 @@ def test_window_position_is_restored(tmp_path):
     # （3つの欄が入るよう、ウィンドウを広げてから。ナビゲーションは、題の行が入る幅〔約 300 画素〕より狭くならない）
     third = common + ("w.after(2000, w.quit); w.mainloop(); w.geometry('1400x720+60+70'); w.update()\n"
                       "w.nav_var.set(True); w.on_toggle_navigation(); w.update()\n"
-                      "w.panes.sash_place(1, 780, 0); w.panes.sash_place(0, 320, 0); w.update()\n"
+                      "w.panes.sash_place(1, w.panes.winfo_width() - 460, 0); w.panes.sash_place(0, 320, 0); w.update()\n"
                       "w.on_close()\n")
     subprocess.run([sys.executable, "-c", third], check=True, timeout=60)
     saved = json.loads(settings.read_text(encoding="utf-8"))
@@ -1370,11 +1375,11 @@ def test_window_position_is_restored(tmp_path):
     assert abs(saved["preview_width"] - (780 - 326)) <= 2
     fourth = common + ("w.after(2000, w.quit); w.mainloop()\n"
                        "print(w.nav_shown(), w.nav_check.cget('text'), w.nav_var.get());"
-                       "print(w.panes.sash_coord(0)[0], w.panes.sash_coord(1)[0]); w.destroy()\n")
+                       "print(w._nav_pane.winfo_width(), w._preview_pane.winfo_width()); w.destroy()\n")
     out = subprocess.run([sys.executable, "-c", fourth], check=True, timeout=60, capture_output=True, text=True,
                          encoding="utf-8", env={**__import__("os").environ, "PYTHONIOENCODING": "utf-8"}).stdout
-    shown, _, checked, nav, edge = out.split()
-    assert shown == "True" and checked in ("1", "True") and abs(int(nav) - 320) <= 2 and abs(int(edge) - 780) <= 2
+    shown, _, checked, nav, preview = out.split()
+    assert shown == "True" and checked in ("1", "True") and abs(int(nav) - 320) <= 2 and abs(int(preview) - 454) <= 2
     # プレビューを隠して閉じたら、次の起動でも隠したまま（ナビゲーションは出したまま。2026-11-24）。題の行の高さも、
     # エディターの上の行にそろう
     fifth = common + ("w.after(2000, w.quit); w.mainloop()\n"
@@ -3770,8 +3775,8 @@ def test_navigation_toggle_and_tree(window):
     editor = window._work_pane.winfo_width()
     _show_navigation(window, True)
     try:
-        assert [str(p) for p in window.panes.panes()] == [str(window._nav_pane), str(window._preview_pane),
-                                                          str(window._work_pane)]
+        assert [str(p) for p in window.panes.panes()] == [str(window._nav_pane), str(window._work_pane),
+                                                          str(window._preview_pane)]
         assert abs(window._work_pane.winfo_width() - editor) <= 2
         assert window.cfg.nav_visible and config.load().nav_visible
         assert _nav_labels(window) == [("１　当事者", [("(1) 原告", []), ("(2) 被告", [])]), ("２　請求", [])]
@@ -3932,9 +3937,11 @@ def test_preview_toggle(window, tmp_path, monkeypatch):
     editor, preview = window._work_pane.winfo_width(), window._pane_widths()["preview"]
     laid = []
     monkeypatch.setattr(window, "_layout_pages", lambda keep=True: laid.append(keep))
+    left = window._work_pane.winfo_rootx()
     _show_preview(window, False)
     try:
         assert [str(p) for p in window.panes.panes()] == [str(window._work_pane)]
+        assert window._work_pane.winfo_rootx() == left      # プレビューは右にあるので、エディターの左端は動かない
         assert abs(window._work_pane.winfo_width() - (editor + preview + sash)) <= 2
         assert not window.cfg.preview_visible and not config.load().preview_visible
         assert abs(window.cfg.preview_width - preview) <= 2
@@ -3956,18 +3963,45 @@ def test_preview_toggle(window, tmp_path, monkeypatch):
         _show_navigation(window, True)
         assert [str(p) for p in window.panes.panes()] == [str(window._nav_pane), str(window._work_pane)]
         nav = window._pane_widths()["nav"]
-        # プレビューを出すと、覚えた幅で、ナビゲーションの右に戻る（ナビゲーションの幅は変えない）。ページも並べ直す
+        # プレビューを出すと、覚えた幅で、一番右に戻る（ナビゲーションの幅は変えない）。ページも並べ直す
         _show_preview(window, True)
-        assert [str(p) for p in window.panes.panes()] == [str(window._nav_pane), str(window._preview_pane),
-                                                          str(window._work_pane)]
+        assert [str(p) for p in window.panes.panes()] == [str(window._nav_pane), str(window._work_pane),
+                                                          str(window._preview_pane)]
         widths = window._pane_widths()
         assert abs(widths["nav"] - nav) <= 2 and abs(widths["preview"] - preview) <= 2
         assert laid and window.cfg.preview_visible
         _show_navigation(window, False)
-        assert [str(p) for p in window.panes.panes()] == [str(window._preview_pane), str(window._work_pane)]
+        assert [str(p) for p in window.panes.panes()] == [str(window._work_pane), str(window._preview_pane)]
     finally:
         _show_navigation(window, False)
         _show_preview(window, True)
+        window.withdraw()
+
+
+def test_pane_order(window):
+    """欄は左から、ナビゲーション・エディター・プレビュー（2026-12-30 班長決定）。Tab キーで動く順も同じ。ウィンドウに入りきらない
+    ときは、ナビゲーションの幅とエディターの最小の幅を守って、プレビューを狭める。"""
+    window.deiconify()
+    window.geometry("1700x800")
+    window.update()
+    nav, work, preview = window._nav_pane, window._work_pane, window._preview_pane
+    _show_navigation(window, True)
+    try:
+        window._place_panes(nav=320, preview=600)
+        window.update()
+        assert nav.winfo_x() < work.winfo_x() < preview.winfo_x()
+        assert abs(nav.winfo_width() - 320) <= 2 and abs(preview.winfo_width() - 600) <= 2
+        assert preview.winfo_x() + preview.winfo_width() == window.panes.winfo_width()
+        order = [c for c in window.panes.winfo_children() if c in (nav, work, preview)]
+        assert order == [nav, work, preview]
+        window.geometry("1300x800")
+        window.update()
+        window._place_panes(nav=320, preview=600)
+        window.update()
+        assert abs(nav.winfo_width() - 320) <= 2 and work.winfo_width() >= app.EDITOR_MIN_WIDTH
+        assert panes.PREVIEW_MIN_WIDTH <= preview.winfo_width() < 600
+    finally:
+        _show_navigation(window, False)
         window.withdraw()
 
 

@@ -172,8 +172,7 @@ class NavigationMixin:
         return max(self.nav_min_width(), self.cfg.nav_width or NAV_DEFAULT_WIDTH)
 
     def _add_nav_pane(self, width):
-        self.panes.add(self._nav_pane, before=self._first_pane_after_nav(), minsize=self.nav_min_width(), width=width,
-                       stretch="never")
+        self.panes.add(self._nav_pane, before=self._work_pane, minsize=self.nav_min_width(), width=width, stretch="never")
 
     # ------------------------------------------------------------------
     # 一覧と、カーソルのある見出し
