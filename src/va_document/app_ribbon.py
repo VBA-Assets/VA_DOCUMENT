@@ -163,9 +163,9 @@ class RibbonMixin:
             self.ai_ribbon.set_min_height(height - frame)
 
     def _build_menu(self):
-        """メニューバーの「ファイル」（開く・保存・テンプレートとして保存・閉じる・印刷・オプション）と「ヘルプ」（診断情報をコピー・VA Document
-        について）。ほかの操作はリボンに置く。［オプション］は、リボンから外し、「ファイル」からだけ開く（2026-11-14 班長指示。項目の名前の「…」は、
-        画面が開くことを示す。VA Case の「この PC の設定…」と同じ）。
+        """メニューバーの「ファイル」（開く・保存・テンプレートとして保存・閉じる・印刷・オプション）と「ヘルプ」（操作マニュアルを開く・
+        診断情報をコピー・VA Document について）。ほかの操作はリボンに置く。［オプション］は、リボンから外し、「ファイル」からだけ開く
+        （2026-11-14 班長指示。項目の名前の「…」は、画面が開くことを示す。VA Case の「この PC の設定…」と同じ）。
 
         メニューバーは、ウィンドウを表示してから付ける（after_idle）。表示する前に、ウィンドウのアイコンとメニューバーを
         両方付けると、Windows の Tk が、覚えておいたウィンドウの大きさ（高さがメニューバーの分だけ縮む）か位置を
@@ -186,6 +186,9 @@ class RibbonMixin:
         self.file_menu = f
         self._update_close_state()
         h = tk.Menu(bar, tearoff=False)
+        # 使い方を調べる［操作マニュアルを開く］を先頭に置く（2026-12-29 班長指示。manual.py）
+        h.add_command(label="操作マニュアルを開く", command=lambda: self.on_open_manual())
+        h.add_separator()
         h.add_command(label="診断情報をコピー", command=self.on_copy_diagnostics)
         h.add_separator()
         h.add_command(label=f"{APP_NAME} について", command=self.on_about)

@@ -3627,8 +3627,8 @@ def test_load_entries_asks_for_missing_pdf(window, tmp_path, monkeypatch):
 
 def test_help_menu(window, monkeypatch):
     """メニューバーは「ファイル」と「ヘルプ」。「ファイル」に［開く…］［保存］［閉じる］と、一番下に［オプション…］
-    （［オプション］はリボンには置かない。2026-11-14 班長指示。［印刷…］は 2026-12-14 班長決定で足した）、「ヘルプ」に［診断情報をコピー］と
-    ［VA Document について］がある。"""
+    （［オプション］はリボンには置かない。2026-11-14 班長指示。［印刷…］は 2026-12-14 班長決定で足した）、「ヘルプ」に
+    ［操作マニュアルを開く］（2026-12-29 班長指示）［診断情報をコピー］［VA Document について］がある。"""
     def commands(menu):
         return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
     assert [window.menu_bar.entrycget(i, "label") for i in range(window.menu_bar.index("end") + 1)
@@ -3645,7 +3645,7 @@ def test_help_menu(window, monkeypatch):
         if f.type(i) == "command":
             f.invoke(i)
     assert called == ["on_open", "on_save", "on_save_template", "on_close_document", "on_print", "on_options"]
-    assert commands(window.help_menu) == ["診断情報をコピー", "VA Document について"]
+    assert commands(window.help_menu) == ["操作マニュアルを開く", "診断情報をコピー", "VA Document について"]
     assert window.menu_bar.entrycget(window.menu_bar.index("end"), "label") == "ヘルプ"
     # メニューバーは、ウィンドウを表示してから付ける（_build_menu。前の大きさ・位置に戻すのは test_window_position_is_restored）
     window.update_idletasks()

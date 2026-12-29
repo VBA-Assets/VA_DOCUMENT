@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from tkinter import font as tkfont, messagebox, ttk
 
-from . import APP_NAME, __version__, config, diagnostics, ime, printing, theme, tooltip, vamd
+from . import APP_NAME, __version__, config, diagnostics, ime, manual, printing, theme, tooltip, vamd
 from .ai_ops import AiMixin
 from .app_ribbon import RibbonMixin
 from .busy import busy
@@ -493,6 +493,19 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
 
     def on_about(self):
         messagebox.showinfo(APP_NAME, self.about_text(), parent=self)
+
+    def on_open_manual(self):
+        """今の版の操作マニュアル（PDF）を、PDF に関連付けたソフトで開く（manual.py。2026-12-29 班長指示）。"""
+        path = manual.find()
+        if path is None:
+            messagebox.showwarning(APP_NAME, manual.missing_message(), parent=self)
+            return
+        try:
+            manual.open_file(path)
+        except OSError as e:
+            self.errors.record(e, "操作マニュアルを開く")
+            messagebox.showerror(APP_NAME, "操作マニュアルを開けませんでした。\n\nPDF を開くソフト（Microsoft Edge、Adobe "
+                                 "Acrobat Reader など）が、このパソコンで使えるかを確かめてください。", parent=self)
 
     def report_callback_exception(self, exc_type, exc, tb):
         """画面の処理（ボタン・キーなど）で起きた、予期しない誤りを覚える（Tk の既定どおり、出力にも出す）。"""
