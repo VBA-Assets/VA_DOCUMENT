@@ -24,7 +24,8 @@ class CurrentLineMixin:
         カーソルが動く・書き換えるたびに置き直す。プログラムでカーソルだけを動かしたとき（検索・置換、AI の回答の
         取り込みなど）の漏れは、しばらくごとの見回りで拾う。
         """
-        self.text.tag_configure(CURRENT_LINE_TAG, background=theme.CURRENT_LINE_BG)
+        self.text.tag_configure(CURRENT_LINE_TAG, background=theme.CURRENT_LINE_BG,
+                                lmargincolor=theme.CURRENT_LINE_BG)     # 左の余白も灰色にする（marks_view._margin_tag）
         self._current_line_job = None
         self._current_line_at = None        # 強調している行（エディターの行の番号）
         for seq in ("<Key>", "<KeyRelease>", "<Button-1>", "<B1-Motion>", "<ButtonRelease-1>", "<<Modified>>"):
@@ -34,7 +35,8 @@ class CurrentLineMixin:
             self.after(CURRENT_LINE_WATCH_MS, self._watch_current_line)
 
     def _lower_current_line(self):
-        """現在行の地の色を、ほかのすべての印の下に置く（印の色を付け終えてから呼ぶ。app._build_editor）。"""
+        """現在行の地の色を、ほかの印の色の下に置く（印の色を付け終えてから呼ぶ。app._build_editor。この下に来るのは、左の余白の
+        印だけ。marks_view._margin_tag）。"""
         self.text.tag_lower(CURRENT_LINE_TAG)
 
     def _schedule_current_line(self):

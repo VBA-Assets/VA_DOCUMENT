@@ -572,6 +572,17 @@ def image_mark(line):
     return (int(m.group(1)), int(m.group(2)) if m.group(2) else None) if m else None
 
 
+# 画像の記号と、その番号・幅の数字を直している途中の形（[IMAGE 1]{} [IMAGE ]{16} など）
+_IMAGE_DRAFT_RE = re.compile(r"\[(?i:image)[ 　]?[0-9０-９]*\](?:\{[0-9０-９]*\})?")
+
+
+def is_image_draft(line):
+    """画像の行か、その番号・幅を直している途中の行か。[IMAGE 1]{16} は均等割付（[語]{5}）と同じ形なので、エディターが
+    字を囲む記号として扱わないために使う（組むときに画像とするかは image_mark）。"""
+    lead = split_lead_marks(split_leading_space(line)[0])
+    return not lead.area and _IMAGE_DRAFT_RE.fullmatch(split_leading_space(lead.rest)[0].rstrip()) is not None
+
+
 def image_numbers(lines):
     """文章（行のリスト）の画像の番号を、出てくる順に（同じ番号も重ねて）返す。"""
     return [n[0] for n in map(image_mark, lines) if n]

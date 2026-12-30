@@ -832,7 +832,8 @@ def test_current_line_is_highlighted(window):
     text = window.text
     assert text.tag_cget(CURRENT_LINE_TAG, "background") == theme.CURRENT_LINE_BG == "#f6f6f6"     # Claude のエディターと同じ濃さ
     # ほかの印（蛍光ペン・仮名化した語・検索・選んだ字）の下に置く（それらの色が見える）
-    assert text.tag_names()[0] == CURRENT_LINE_TAG
+    # （この下にあるのは、地の色を持たない左の余白の印だけ。marks_view._margin_tag）
+    assert [t for t in text.tag_names() if not t.startswith("view_margin_")][0] == CURRENT_LINE_TAG
     # ▼ の描画欄は置かない
     assert not [c for c in text.winfo_children() if isinstance(c, tk.Canvas)]
     for index in ("2.1", "3.0", "1.3"):
@@ -2063,6 +2064,32 @@ def test_marks_view_places_images_and_tables(window):
     window.update()
     assert not margins(4) and not margins(5)
     window.withdraw()
+
+
+def test_marks_view_left_margin_keeps_the_field_color(window):
+    """［書式付き］で、段落の先頭に地の色のある字（仮名化した語・蛍光ペン・選んだ字など）があっても、左の余白にその色を
+    伸ばさない。余白は入力欄の地の色（カーソルのある行は現在行の灰色）にする（2026-12-31 班長指摘）。
+    画面は隠したままにする（出すと、試験の間の実際のクリックでカーソルが動き、まれに落ちた）。"""
+    window.marks_var.set(False)
+    window.on_toggle_marks()
+    window._load_text("# 見出し1\n## 見出し2\n〔人名Ａ〕は、社員である。\n　　〔人名Ａ〕は、社員である。\n- 〔人名Ａ〕\n==行頭==の字。\n")
+    window.text.mark_set("insert", "4.0")
+    window.update()
+    window.refresh()
+    window._show_current_line()
+    t = window.text
+
+    def margin_color(index):
+        # Tk は、余白の色を指定した印のうち、いちばん上のものの色で余白を塗る（tag_names は下から上の順）
+        return [c for c in (str(t.tag_cget(tag, "lmargincolor")) for tag in t.tag_names(index)) if c][-1]
+    for n in (3, 4, 5, 6):
+        color = theme.CURRENT_LINE_BG if n == 4 else theme.FIELD_BG
+        # 隠した記号の字にも、見える字にも付ける（Tk は、隠した字があれば、その字の印で余白を塗る）
+        assert [margin_color(f"{n}.{k}") for k in range(5)] == [color] * 5, n
+    assert "registered" in t.tag_names("3.0")
+    # 印の上下は、余白の印を後から作っても変わらない
+    order = t.tag_names()
+    assert all(order.index(m) < order.index("current_line") for m in order if m.startswith("view_margin_"))
 
 
 def test_marks_view_hides_highlight_marks(window):

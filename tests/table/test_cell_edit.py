@@ -36,6 +36,18 @@ def key(ce, name):
         ce.settle()
 
 
+def test_image_size_can_be_edited(app):
+    """図の記号の大きさ（{3行2列}）の数字を、［書式付き］のまま直せる（テキストの画像と同じ。2026-12-31 班長指摘）。"""
+    text = "字[IMAGE 1]{3行2列}"
+    for old, digits, want in (("3行", ("BackSpace", "1", "2"), "字[IMAGE 1]{12行2列}"), ("2列", ("BackSpace", "4"), "字[IMAGE 1]{3行4列}")):
+        g, ce = open_cell(app, text, 1, text.index(old) + 1)
+        for name in digits:
+            key(ce, name)
+            assert shown(g.editor) == g.editor.get("1.0", "end-1c")
+        assert g.editor.get("1.0", "end-1c") == want
+        g.cancel_edit()
+
+
 def test_marks_are_hidden(app):
     g, ce = open_cell(app, ":-: **太字**と==蛍光==\n*点*[均等]{5}[IMAGE 1]")
     ed = g.editor

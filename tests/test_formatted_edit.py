@@ -72,6 +72,13 @@ CASES = [
     ("太字で空白を挟んで打つ", "**太**", (1, 1), ["字", " ", "甲"], "**太字 甲**"),
     ("Ctrl+B で太字をやめて打つ", "**太**", (1, 1), ["Control-b", "字", "だ"], "**太**字だ"),
     ("Ctrl+B で太字を始めて打つ", "前後", (1, 1), ["Control-b", "太", "字", "Control-b", "外"], "前**太字**外後"),
+    # 画像の行（均等割付と同じ形だが、記号は隠さない。2026-12-31 班長指摘「図表のサイズが修正できない」）
+    ("画像の幅を消して打つ", "[IMAGE 1]{16}", (1, 12), ["BackSpace", "BackSpace", "2", "0"], "[IMAGE 1]{20}"),
+    ("画像の幅の1字を直す", "[IMAGE 1]{16}", (1, 11), ["Delete", "2"], "[IMAGE 1]{12}"),
+    ("画像の幅を全角で打つ", "[IMAGE 1]{16}", (1, 12), ["BackSpace", "BackSpace", "８", "BackSpace", "8"], "[IMAGE 1]{8}"),
+    ("中央の画像の幅", ":-: [IMAGE 1]{16}", (1, 16), ["BackSpace", "BackSpace", "8"], ":-: [IMAGE 1]{8}"),
+    ("右の画像の幅", "--: ->3 [IMAGE 1]{16}", (1, 20), ["BackSpace", "BackSpace", "8"], "--: ->3 [IMAGE 1]{8}"),
+    ("画像の番号を直す", "[IMAGE 1]{16}", (1, 8), ["BackSpace", "2"], "[IMAGE 2]{16}"),
     ("記号を打って太字にした後", "", (1, 0), list("前**太**後"), "前**太**後"),
     ("見出しの記号を打つ", "", (1, 0), list("## 見出し"), "## 見出し"),
     ("見出しの頭の BackSpace", "本文\n## 見出し", (2, 0), ["BackSpace"], "本文\n見出し"),
@@ -130,6 +137,22 @@ def test_selected_text(w):
     load(w, "## 見出し\n本文。", 1, 0, 3, n2=2)               # 全体を消したら、何も残らない
     press(w, "BackSpace")
     assert raw(w) == ""
+
+
+def test_image_width_selected(w):
+    """画像の幅の数字を選んで打つ・消すと、その数字だけが変わる。途中も、記号は隠さない（2026-12-31 班長指摘）。"""
+    for line, a in (("[IMAGE 1]{16}", 10), (":-: [IMAGE 1]{16}", 14)):
+        load(w, "# 見出し\n" + line + "\n本文", 2, a, a + 2)
+        press(w, "8")
+        assert raw(w) == "# 見出し\n" + line.replace("16", "8") + "\n本文"
+        load(w, "# 見出し\n" + line + "\n本文", 2, a, a + 2)
+        for keys in (["BackSpace"], ["2"], ["4"]):
+            press(w, *keys)
+            w.refresh()
+            w._show_current_line()
+            assert not [r for r in w.text.tag_ranges("view_hidden") if str(r).startswith("2.")]
+        assert raw(w) == "# 見出し\n" + line.replace("16", "24") + "\n本文"
+        assert w.text.index("insert") == f"2.{a + 2}"
 
 
 def test_dots_and_distribute_on_part(w):

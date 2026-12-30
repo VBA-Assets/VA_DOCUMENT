@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from . import config, theme
 from .doctypes import TITLE_CENTER
 from .document import (BODY, BULLET, CENTER, HEADING, HEADING_MARK_RE, LIST_MARK_RE, NUMBER, RIGHT, TABLE, TITLE, has_inline_marks,
-                       image_mark, inline_mark_spans, is_line_mark, is_table_line, lead_len, move_wraps_after_marks, parse,
+                       image_mark, inline_mark_spans, is_image_draft, is_line_mark, is_table_line, lead_len, move_wraps_after_marks, parse,
                        split_inline_full, split_lead_marks)
 from .formatted_edit import Ch, FormattedEdit
 
@@ -64,8 +64,10 @@ def _inline_marks(line, start=0):
 
 
 def read_line(line, lead=0):
-    """行の lead 字目から後ろの、見える字（formatted_edit.Ch）の並び。"""
-    if not has_inline_marks(line):
+    """行の lead 字目から後ろの、見える字（formatted_edit.Ch）の並び。画像の行の記号（[IMAGE 1]{16}）は、
+    隠さないので、すべて見える字とする（均等割付と同じ形なので、2026-12-31 までは [ と ]{16} を隠した記号と読み、幅の数字を
+    直せなかった。同日 班長指摘）。"""
+    if not has_inline_marks(line) or is_image_draft(line):
         return [Ch(c, frozenset(), k) for k, c in enumerate(line) if k >= lead]
     r = split_inline_full(line)
     group = {k: ("[", i, n) for i, (a, b, n) in enumerate(r.distribute) for k in range(a, b)}
@@ -171,7 +173,7 @@ class MarksViewMixin:
             n = p.src_line
             if n < 0:
                 continue
-            if p.image:
+            if p.image or p.kind in _TEXT_KINDS and is_image_draft(lines[n]):   # 数字を直している途中も、記号を隠さない
                 views[n + 1] = self._image_view(p, lines[n], geometry.get(n + 1), ts)
                 continue
             if p.kind == TABLE:
@@ -291,7 +293,10 @@ class MarksViewMixin:
     def _margin_tag(self, first, rest):
         name = _MARGIN_TAG.format(first, rest)
         if name not in self._margin_tags:
-            self.text.tag_configure(name, lmargin1=first, lmargin2=rest)
+            # 左の余白は、いつも入力欄の地の色にする（指定しないと、Tk は行の最初の字の地の色で塗り、段落の先頭の仮名化した
+            # 語の色が左端まで伸びていた。2026-12-31 班長指摘）。現在行の灰色が勝つよう、現在行の印より下に置く
+            self.text.tag_configure(name, lmargin1=first, lmargin2=rest, lmargincolor=theme.FIELD_BG)
+            self.text.tag_lower(name)
             self._margin_tags.add(name)
         return name
 
