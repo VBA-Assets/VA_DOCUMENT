@@ -1,5 +1,5 @@
 """AI 連携：仮名化（選択範囲を仮名化・解除・一覧）、構文ファイルのコピー、AI の回答の取り込み、
-外で書き換えられた構文ファイルの取り込み、「AI 連携」の欄を出す・隠す（［AI 連携］のチェック）。
+外で書き換えられた構文ファイルの取り込み、「AI 連携」のボタンを出す・隠す（［AI 連携］のチェック）。
 
 メインの画面（app.MainWindow）の部品（mixin）。保存（on_save）は file_ops.FileMixin が持つ。
 """
@@ -114,7 +114,7 @@ class AiMixin:
     # ------------------------------------------------------------------
 
     def ai_shown(self):
-        """「仮名化する語」の一覧と「AI 連携」の組を出しているか。"""
+        """「仮名化する語」の一覧と「AI 連携」のボタンを出しているか。"""
         return bool(self._dictionary_frame.winfo_manager())
 
     def on_toggle_ai(self):
@@ -125,7 +125,7 @@ class AiMixin:
         self._sync_ai_area()
 
     def _sync_ai_area(self):
-        """「仮名化する語」の一覧・「AI 連携」の組・エディターの右クリックの［選択範囲を仮名化…］を、出す・隠す。
+        """「仮名化する語」の一覧・「AI 連携」のボタン・エディターの右クリックの［選択範囲を仮名化…］を、出す・隠す。
 
         ・利用者がチェックを外していれば隠す（設定の ai_visible）。
         ・仮名化する語がある文書では、チェックに関わらず出し、チェックを外せなくする（どの語を伏せているかが見えないまま、
@@ -148,11 +148,11 @@ class AiMixin:
             return
         if show:
             self._add_list_pane()
-            self._ai_box.pack(before=self.ribbon, **self.AI_BOX_PACK)
+            self.ai_buttons.pack(after=self.marks_switch, **self.AI_BUTTONS_PACK)
         else:
             self._work_rows.forget(self._dictionary_frame)
-            self._ai_box.pack_forget()
-        self.after_idle(self._align_ribbon_heights)
+            self.ai_buttons.pack_forget()
+        self._fit_vamd_name()
 
     def on_register(self):
         """［選択範囲を仮名化］（テキスト）。選んだ字で仮名化の画面を開く（何も選んでいなければ、空の画面。Ver510）。"""

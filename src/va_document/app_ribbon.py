@@ -14,20 +14,13 @@ from .ribbon import Ribbon, labeled_rows
 class RibbonMixin:
     def _build_ribbon(self, parent):
         """リボン。ボタンは Word のリボンと同じ形にする（組の名前を下に、大小のボタン、重ねたときだけ枠。2026-10-24
-        班長指示）。組の順は、ファイル・レイアウト・書式・挿入・編集・表示。大きいボタンは AI 連携の［選択範囲を仮名化］
-        （2026-10-24 班長指示）と、幅があるときの［開く］［保存］［見出し］（2026-10-30 班長指示）。「AI 連携」の組は、ほかの組の流れから外し、白い地を枠で囲んでウィンドウの右上に置く（AI に渡す・
-        取り込む操作だけの組であることを示す。ほかの組が折り返しても、右上から動かない。2026-10-30 班長決定）。
+        班長指示）。組の順は、ファイル・レイアウト・書式・挿入・編集・表示。大きいボタンは、幅があるときの［開く］［保存］
+        ［見出し］（2026-10-30 班長指示）など。［仮名化］［コピー］［貼り付け］（「AI 連携」）は、2026-12-30 班長決定で、リボンの
+        右上の囲みから、編集の欄の上の段に移した（app._build_name_row）。
         「書式」と「挿入」はテキストのシートだけで出す。テーブルのシートで出す組は、table/app_ribbon.py が足す。"""
-        top = ttk.Frame(parent)
-        top.pack(fill="x", padx=8, pady=(8, 0))
-        # 囲みを先に置く（ウィンドウが狭いときは、ほかの組の側が縮んで折り返す）
-        self._ai_box = box = ttk.Frame(top, style="Border.TFrame", padding=1)
-        box.pack(**self.AI_BOX_PACK)
-        self.ai_ribbon = Ribbon(box, self.icons, boxed=True)
-        self.ai_ribbon.pack()
-        self.ribbon = rb = Ribbon(top, self.icons)
         # リボンの下に境界線は引かない（上にないので、下だけだと釣り合わない。2026-10-24 班長指示）
-        rb.pack(side="left", fill="x", expand=True, anchor="n", pady=(0, 4))
+        self.ribbon = rb = Ribbon(parent, self.icons)
+        rb.pack(fill="x", padx=8, pady=(8, 4))
         # ボタンのアイコンは、ボタンの字から icons.BUTTON_ICONS で引く（ribbon.py）
         # ［開く］［保存］［見出し］は、リボンが1段に入りきる幅があれば大きいボタンにする（入らなければ、折り返す前に
         # 小さくする。2026-10-30 班長指示。ribbon.py）
@@ -118,7 +111,7 @@ class RibbonMixin:
         # 蛍光ペンは「表示」の組にして、「編集」の右に置く（確認表示だけに出し、PDF・印刷には出さない。2026-10-24 班長指示）
         g = rb.group("表示")
         # 左の列に、上から［AI 連携］［プレビュー］［ナビゲーション］のチェック、右の列に［蛍光ペン］（2026-11-24 班長指示）。
-        # ［AI 連携］：チェックを外すと、「仮名化する語」の一覧・「AI 連携」の組・エディターの右クリックの［選択範囲を仮名化…］を
+        # ［AI 連携］：チェックを外すと、「仮名化する語」の一覧・「AI 連携」のボタン・エディターの右クリックの［選択範囲を仮名化…］を
         # 隠す（AI を使わない利用者のため。同日 班長決定。ai_ops._sync_ai_area）。仮名化する語がある間は、外せない
         self.ai_var = tk.BooleanVar(value=self.cfg.ai_visible)
         self.ai_check = tk.Checkbutton(g.body, text="AI 連携", variable=self.ai_var, command=self.on_toggle_ai)
@@ -139,28 +132,15 @@ class RibbonMixin:
         # エディターの記号を出す・隠す切り替えは、2026-12-06 班長指示で、ここ（［マークダウン］のチェック）からエディターの上の
         # ［構文］［書式付き］に移した（_build_name_row）
         self.highlight_button = g.small("蛍光ペン", lambda: self.dispatch("on_highlight"))     # 押してから範囲を選ぶ（highlight_pen.py）
-        # 仮名化・コピー・貼り付けは一連の操作なので、1つの組にする（2026-10-23 班長指示）。［選択範囲を仮名化］は
-        # 大きいボタン、［コピー］［貼り付け］はその右に積む小さいボタンにする（2026-10-24・25 班長指示）
-        g = self.ai_ribbon.group("AI 連携")
-        self.register_button = g.large("仮名化", lambda: self.dispatch("on_register"))
-        g.small("コピー", self.on_copy_vamd)
-        g.small("貼り付け", self.on_import)
-        # 組の大きさが決まってから（画面に出たとき・大きさが変わったとき）高さをそろえる。［開く］などを大きくした・
-        # 小さくしたときは、ほかの組の高さが変わるので、それも待ってそろえ直す
-        self.ai_ribbon.bind("<Configure>", lambda e: self._align_ribbon_heights(), add="+")
+        # 組の大きさが決まってから（画面に出たとき・大きさが変わったとき）高さをそろえる
         rb.bind("<Configure>", lambda e: self.after_idle(self._align_ribbon_heights), add="+")
 
     def _align_ribbon_heights(self):
-        """「AI 連携」の囲みと、ほかの組の高さをそろえる（組の名前の下端をそろえる）。囲みの枠と余白の分（上下で
-        2 画素ずつ）を差し引く。"""
-        frame = 4
-        main = max((g.winfo_reqheight() for g in self.ribbon.groups), default=0)
-        ai = max((g.winfo_reqheight() for g in self.ai_ribbon.groups), default=0)
-        # 「AI 連携」を隠しているときは、ほかの組の高さだけで決める
-        height = max(main, ai + frame) if self._ai_box.winfo_manager() else main
+        """リボンの段の高さを、出していない組（別の種類のシートの組）も含めた、いちばん高い組にそろえる（シートを切り替えても、
+        リボンの高さが変わらないように）。"""
+        height = max((g.winfo_reqheight() for g in self.ribbon.groups), default=0)
         if height != self.ribbon._min_height:
             self.ribbon.set_min_height(height)
-            self.ai_ribbon.set_min_height(height - frame)
 
     def _build_menu(self):
         """メニューバーの「ファイル」（開く・保存・テンプレートとして保存・閉じる・印刷・オプション）と「ヘルプ」（操作マニュアルを開く・
@@ -197,5 +177,3 @@ class RibbonMixin:
         self.after_idle(lambda: self.configure(menu=bar))
 
     ABOUT_LINE = "公用文・裁判所提出書類・ビジネス文書のためのワープロ"     # README・GitHub の説明文と同じ（2026-12-19 班長決定）
-    # 「AI 連携」の囲みの置き方（隠して出し直すときも、同じ置き方にする）
-    AI_BOX_PACK = {"side": "right", "anchor": "n", "pady": (0, 4)}

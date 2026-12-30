@@ -31,7 +31,7 @@ from .editor_ops import EditorMixin
 from .file_ops import FileMixin
 from .icons import IconSet
 from .navigation import NavigationMixin
-from .panes import EDITOR_MIN_WIDTH, LIST_ROWS, PREVIEW_DEFAULT_WIDTH, PaneMixin
+from .panes import EDITOR_MIN_WIDTH, LIST_ROWS, PREVIEW_DEFAULT_WIDTH, PREVIEW_MIN_WIDTH, PaneMixin
 from .preview import PREVIEW_SCROLL_STEP, PreviewMixin
 from .repeat import RepeatMixin
 from .session import Session
@@ -350,7 +350,7 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self.canvas.bind("<Button-1>", self.on_preview_click)
 
     def _build_name_row(self, work):
-        """エディターの最上段：構文ファイルの名前と［パスをコピー］。"""
+        """編集の欄の最上段：構文ファイルの名前と［パスをコピー］、「AI 連携」のボタン、表示の切り替え。"""
         # 構文ファイルの名前は、エディターのすぐ上に、プレビューの上の PDF のファイル名と高さをそろえて出す（2026-10-24
         # 班長指示。どちらの行にも同じ大きさのボタンがあるので、高さは自然にそろう）。名前の右に［パスをコピー］（構文
         # ファイルのフルパスをコピーする。Claude Code に「このファイルを直して」と渡す、Claude の添付の画面の「ファイル名」
@@ -383,6 +383,57 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self.zoom_label = ttk.Label(name_row, text="倍率", padding=(12, 0, 4, 4))
         self.copy_path_button = ttk.Button(name_row, text="パスをコピー", style="Small.TButton", command=self.on_copy_path)
         self.copy_path_button.pack(side="left", padx=(8, 0), pady=(0, 4))
+        # 「AI 連携」：仮名化・コピー・貼り付けは一連の操作なので、1つにまとめる（2026-10-23 班長指示）。編集の欄の文章に働く
+        # 操作なので、編集の欄の上に置く（2026-12-30 班長決定。それまではリボンの右上に、白い地を枠で囲んで置いていた。同じ日に
+        # プレビューを右に移し、実名の出るプレビューの真上に［コピー］が来たため）。［パスをコピー］と紛れないよう、切り替えの側
+        # （右）に寄せ、前に名前を出す。押しても、キーボードの焦点は入力欄に残す（リボンのボタンと同じ）
+        self.ai_buttons = box = ttk.Frame(name_row)
+        self._ai_label = ttk.Label(box, text="AI 連携", style="Note.TLabel", padding=(0, 0, 4, 0))
+        self._ai_label.pack(side="left")
+        self._ai_widths = None          # {狭い形か: ボタンの並びの幅}。_measure_ai_buttons
+        self.register_button, self.copy_vamd_button, self.import_button = (
+            ttk.Button(box, text=text, style="Small.TButton", command=command, takefocus=False) for text, command in (
+                ("仮名化", lambda: self.dispatch("on_register")), ("コピー", self.on_copy_vamd),
+                ("貼り付け", self.on_import)))
+        for k, b in enumerate((self.register_button, self.copy_vamd_button, self.import_button)):
+            b.pack(side="left", padx=(4 if k else 0, 0))
+        box.pack(**self.AI_BUTTONS_PACK)
+
+    # 「AI 連携」のボタンの置き方（隠して出し直すときも、同じ置き方にする）
+    AI_BUTTONS_PACK = {"side": "right", "padx": (8, 12), "pady": (0, 4)}
+
+    def _set_ai_compact(self, compact):
+        """「AI 連携」のボタンを、狭い形（「AI 連携」の名前とアイコンを省いて、
+        字だけのボタンにする。2026-12-30 班長指示）にするか、ふつうの形にするか。"""
+        if compact == (not self._ai_label.winfo_manager()):
+            return
+        if compact:
+            self._ai_label.pack_forget()
+        else:
+            self._ai_label.pack(side="left", before=self.register_button)
+        for b in (self.register_button, self.copy_vamd_button, self.import_button):
+            b.configure(compound="text" if compact else "left")
+
+    def _measure_ai_buttons(self):
+        """「AI 連携」のボタンの、ふつうの形と狭い形の幅を一度だけ測り、狭い形なら上の段の部品がすべて入るように、編集の欄の
+        最小の幅を決める（拡大率の高い画面では、部品が大きくなるため）。アイコンが付くまでは測らない（False を返す）。"""
+        if self._ai_widths is None and str(self.register_button.cget("image")):
+            self._ai_widths = widths = {}       # 測る間の Configure で、もう一度測り始めないように、先に置く
+            for compact in (True, False):
+                self._set_ai_compact(compact)
+                self.ai_buttons.update_idletasks()
+                widths[compact] = self.ai_buttons.winfo_reqwidth() + sum(self.AI_BUTTONS_PACK["padx"])
+            least = (self.copy_path_button.winfo_reqwidth() + self.marks_switch.winfo_reqwidth() + 24 + widths[True]
+                     + self.zoom_label.winfo_reqwidth() + self.zoom_box.winfo_reqwidth() + self._name_width("テーブル：…") + 2)
+            least = max(EDITOR_MIN_WIDTH, least)
+            self.panes.paneconfigure(self._work_pane, minsize=least)
+            # いちばん狭いウィンドウでも、編集の欄とプレビューが並んで入るように（22 は、左右の余白と境目）
+            self.minsize(max(900, least + PREVIEW_MIN_WIDTH + 22), 600)
+        return self._ai_widths is not None and len(self._ai_widths) == 2
+
+    def _name_width(self, text):
+        """上の段の名前の書体で text を書いたときの幅（画素）。"""
+        return tkfont.nametofont(ttk.Style(self).lookup("TLabel", "font") or "TkDefaultFont").measure(text)
 
     def on_zoom(self, event=None):
         self.table_pane.set_zoom(int(self.zoom_box.get().rstrip("%")))
@@ -861,11 +912,16 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         self._fit_name(self.pdf_name_label, self._pdf_name_tip, self._pdf_name_text, room)
 
     def _fit_vamd_name(self):
-        """構文ファイルの名前も同じく省く（［パスをコピー］と、右端の［構文］［書式付き］を押し出さないように。2026-12-06）。"""
+        """構文ファイルの名前も同じく省く（［パスをコピー］と、右側の「AI 連携」・［構文］［書式付き］を押し出さないように。2026-12-06）。"""
         room = (self._name_row.winfo_width() - self.copy_path_button.winfo_reqwidth()
                 - self.marks_switch.winfo_reqwidth() - 24)
         if self.table_active():
             room -= self.zoom_label.winfo_reqwidth() + self.zoom_box.winfo_reqwidth()
+        if self.ai_buttons.winfo_manager() and self._measure_ai_buttons():
+            # ふつうの形では名前が全角 10 字分も出ないときは、狭い形にする
+            compact = room - self._ai_widths[False] < self._name_width("あ" * 10)
+            self._set_ai_compact(compact)
+            room -= self._ai_widths[compact]
         self._fit_name(self.doc_id_label, self._vamd_name_tip, self._vamd_name_text, room)
 
     def _fit_name(self, label, tip, text, room):
@@ -873,9 +929,8 @@ class MainWindow(RibbonMixin, SheetMixin, EditorMixin, PreviewMixin, FileMixin, 
         全体を出す。room が決まっていない（1 以下）ときは、省かない。"""
         shown = text
         if room > 1:
-            font = tkfont.nametofont(ttk.Style(self).lookup("TLabel", "font") or "TkDefaultFont")
-            if font.measure(text) > room:
-                while shown and font.measure(shown + "…") > room:
+            if self._name_width(text) > room:
+                while shown and self._name_width(shown + "…") > room:
                     shown = shown[:-1]
                 shown += "…"
         if str(label.cget("text")) != shown:

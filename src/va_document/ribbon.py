@@ -1,13 +1,13 @@
 """Word のリボンと同じ形のボタンの並び（2026-10-24 班長指示）。
 
-・ボタンを組（ファイル・AI 連携・書式など）に分け、組の名前をボタンの下に小さく書く。組と組の間は縦の線で区切る。
+・ボタンを組（ファイル・レイアウト・書式など）に分け、組の名前をボタンの下に小さく書く。組と組の間は縦の線で区切る。
 ・よく使うボタンは大きいアイコンの下に字（large）、ほかは小さいアイコンの右に字を縦に3つまで積む（small）。
 ・ボタンは、ふだんは枠も地もなく、マウスを重ねたときだけ淡い青の地と枠を出す（Word のリボンと同じ。班長の UI 方針の
   「ボタンには常時、細い枠線」の、このツールだけの例外。2026-10-24 班長決定）。スタイルは theme.py の Ribbon*。
 ・組の名前は、どの組も下端にそろえる（2026-10-24 班長指示）。
 ・ボタンを押しても、キーボードの焦点はエディターに残す（Word のリボンと同じ。ttk のボタンは押すと焦点を取るので、
   ボタンで書式を付けた後の Ctrl+Z〔エディターのキー〕が効かず、打った字もエディターに入らなかった。2026-10-28 班長指摘）。
-・「AI 連携」の組だけは、ほかの組の流れから外し、白い地を枠で囲んでウィンドウの右上に置く（app.py。2026-10-30 班長決定）。
+・「AI 連携」のボタンは、リボンに置かない（2026-12-30 班長決定で、リボンの右上の囲みから、編集の欄の上の段に移した。app.py）。
 ・幅に組が入りきらないときは、入りきらない組を次の段に送る（Word のように組を畳んで隠すことはしない）。
   もとは、大きいボタンだけの組（AI 連携）を小さいボタンを積んだ形に縮めてもいたが、2026-10-25 に［コピー］［貼り付け］を
   小さいボタンにして縮める組がなくなったので、その仕組みは除いた。
@@ -29,19 +29,16 @@ LARGE_ICON = 32         # 大きいボタンのアイコンの大きさ（拡大
 
 
 class RibbonGroup(ttk.Frame):
-    """リボンの1つの組。ボタンは左から列ごとに置く。prefix はスタイルの名前の頭（囲んだ組は "RibbonBox"。囲みが
-    区切りになるので、右の区切りの線は引かない）。"""
+    """リボンの1つの組。ボタンは左から列ごとに置く。"""
 
-    def __init__(self, master, title, icons, prefix="Ribbon"):
-        super().__init__(master, style=f"{prefix}.TFrame")
+    def __init__(self, master, title, icons):
+        super().__init__(master, style="Ribbon.TFrame")
         self.title = title
         self.icons = icons
-        self.prefix = prefix
-        self.body = ttk.Frame(self, style=f"{prefix}.TFrame")
+        self.body = ttk.Frame(self, style="Ribbon.TFrame")
         self.body.grid(row=0, column=0, sticky="nsew", padx=2, pady=(2, 0))
-        ttk.Label(self, text=title, style=f"{prefix}Group.TLabel", anchor="center").grid(row=1, column=0, sticky="sew")
-        if prefix == "Ribbon":
-            ttk.Separator(self, orient="vertical").grid(row=0, column=1, rowspan=2, sticky="ns", pady=(4, 4))
+        ttk.Label(self, text=title, style="RibbonGroup.TLabel", anchor="center").grid(row=1, column=0, sticky="sew")
+        ttk.Separator(self, orient="vertical").grid(row=0, column=1, rowspan=2, sticky="ns", pady=(4, 4))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)      # 組の高さがそろったとき、余りはボタンの側に回し、名前を下端にそろえる
         self._items = []          # [(種類〔large・small・block〕, 部品, grow)]。置く順
@@ -66,17 +63,17 @@ class RibbonGroup(ttk.Frame):
     def large(self, text, command, icon=None, **kw):
         """大きいボタン（アイコンの下に字）。1列を使う。長い字は改行で2行に分ける（説明書きは、改行を除いた字で引く。
         tooltip.py）。"""
-        b = ttk.Button(self.body, text=text, command=command, style=f"{self.prefix}Large.TButton", takefocus=False,
+        b = ttk.Button(self.body, text=text, command=command, style="RibbonLarge.TButton", takefocus=False,
                        **self._images(text, icon, True), **kw)
         return self._add("large", b)
 
     def small(self, text, command, icon=None, grow=False, **kw):
         """小さいボタン（アイコンの右に字）。今の列に縦に積み、ROWS 個で次の列へ。grow なら、幅があるときは大きい
         ボタンにする（モジュールの説明）。"""
-        widget = ttk.Button(self.body, text=text, command=command, style=f"{self.prefix}.TButton", takefocus=False,
+        widget = ttk.Button(self.body, text=text, command=command, style="Ribbon.TButton", takefocus=False,
                             **self._images(text, icon, False), **kw)
         if grow:
-            self._grown[widget] = {large: (f"{self.prefix}Large.TButton" if large else f"{self.prefix}.TButton",
+            self._grown[widget] = {large: ("RibbonLarge.TButton" if large else "Ribbon.TButton",
                                            self._images(text, icon, large)) for large in (False, True)}
         return self._add("small", widget, grow)
 
@@ -189,10 +186,10 @@ class RibbonGroup(ttk.Frame):
         # 組（チェックを積んだ「表示」など）の行は変えない。高さは、小さいボタンを1つ作って測る（小さいボタンのない
         # 組でもそろうように。シリーズのほかのツールも同じ日に同じ形に直した）
         height = 0
-        if any(str(w.cget("style")) == f"{self.prefix}Large.TButton"
+        if any(str(w.cget("style")) == "RibbonLarge.TButton"
                for _, w, _ in self._items if isinstance(w, ttk.Button)):
             if self._small_height is None:
-                probe = ttk.Button(self.body, text="字", style=f"{self.prefix}.TButton",
+                probe = ttk.Button(self.body, text="字", style="Ribbon.TButton",
                                    **self._images("字", "save", False))
                 self._small_height = probe.winfo_reqheight()
                 probe.destroy()
@@ -202,11 +199,10 @@ class RibbonGroup(ttk.Frame):
 
 
 class Ribbon(ttk.Frame):
-    """組を左から並べる。幅に入りきらない組は次の段に送る。boxed なら、組を白い地にする（囲みの中に置く「AI 連携」）。"""
+    """組を左から並べる。幅に入りきらない組は次の段に送る。"""
 
-    def __init__(self, master, icons, boxed=False):
-        self.prefix = "RibbonBox" if boxed else "Ribbon"
-        super().__init__(master, style=f"{self.prefix}.TFrame")
+    def __init__(self, master, icons):
+        super().__init__(master, style="Ribbon.TFrame")
         self.icons = icons
         self.groups = []
         self._lines = []          # 段ごとの枠
@@ -219,7 +215,7 @@ class Ribbon(ttk.Frame):
 
     def group(self, title, kind=None, before=None):
         """組を足す。kind は、その組を出すシートの種類（None なら、いつも出す）。before は、すぐ右に来る組（省けば右の端に足す）。"""
-        g = RibbonGroup(self, title, self.icons, self.prefix)
+        g = RibbonGroup(self, title, self.icons)
         g.kind = kind
         self.groups.insert(len(self.groups) if before is None else self.groups.index(before), g)
         self.reflow(self.winfo_width())
@@ -238,7 +234,7 @@ class Ribbon(ttk.Frame):
         self.reflow(self.winfo_width())
 
     def set_min_height(self, height):
-        """段の高さを height 画素以上にする（別に置いた組と高さをそろえ、組の名前の下端をそろえるため）。"""
+        """段の高さを height 画素以上にする（シートの種類で組が替わっても、リボンの高さを変えないため）。"""
         self._min_height = height
         for line in self._lines:
             line.rowconfigure(0, minsize=height)
@@ -289,7 +285,7 @@ class Ribbon(ttk.Frame):
         # 段ごとに枠を分け、組を左から詰めて置く（1つの表に段と列で置くと、2段目の組が1段目の同じ列の幅に
         # 広げられ、組の間が空いた。2026-10-25 班長指摘）
         while len(self._lines) < len(rows):
-            self._lines.append(ttk.Frame(self, style=f"{self.prefix}.TFrame"))
+            self._lines.append(ttk.Frame(self, style="Ribbon.TFrame"))
             self._lines[-1].rowconfigure(0, minsize=self._min_height)
         for r, line in enumerate(self._lines):
             if r < len(rows):

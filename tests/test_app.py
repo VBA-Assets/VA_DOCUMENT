@@ -597,27 +597,16 @@ def test_save_button_is_always_plain(window, tmp_path):
 
 
 def test_ribbon_groups_and_reflow(window):
-    """ボタンは Word のリボンと同じく組に分け、組の名前を下端にそろえて書く。大きいボタンは［選択範囲を仮名化］だけ。
+    """ボタンは Word のリボンと同じく組に分け、組の名前を下端にそろえて書く。
     狭いときは、入らない組を次の段に送る（2026-10-24 班長指示）。"""
     rb = window.ribbon
     titles = [str(g.grid_slaves(row=1, column=0)[0].cget("text")) for g in rb.shown_groups()]
     assert titles == [g.title for g in rb.shown_groups()]
     assert titles == ["ファイル", "レイアウト", "書式", "挿入", "編集", "表示"]
-    # 「AI 連携」は、ほかの組の流れから外し、白い地を枠で囲んで右上に置く（ほかの組が折り返しても動かない。
-    # 2026-10-30 班長決定）。囲みが区切りになるので、区切りの線は引かない
-    ai = window.ai_ribbon
-    assert [g.title for g in ai.groups] == ["AI 連携"] and window.register_button.master is ai.groups[0].body
-    box = ai.master
-    assert str(box.cget("style")) == "Border.TFrame" and box.pack_info()["side"] == "right"
-    assert box.master is rb.master and rb.pack_info()["side"] == "left"
-    assert not [c for c in ai.groups[0].winfo_children() if isinstance(c, tk.ttk.Separator)]
-    style = tk.ttk.Style(window)
-    assert style.lookup("RibbonBox.TFrame", "background") == theme.FIELD_BG
-    assert style.lookup("Border.TFrame", "bordercolor") == theme.BORDER
-    assert str(window.register_button.cget("style")) == "RibbonBoxLarge.TButton"
-    # 囲みとほかの組の高さをそろえる（組の名前の下端をそろえる）
+    # 「AI 連携」のボタンは、リボンには置かない（編集の欄の上の段。2026-12-30 班長決定。test_ai_buttons_above_editor）
+    assert not {"仮名化", "コピー", "貼り付け"} & {str(b.cget("text")) for b in _all_buttons(rb)}
     window._align_ribbon_heights()
-    assert rb._min_height == ai._min_height + 4 >= max(g.winfo_reqheight() for g in rb.shown_groups())
+    assert rb._min_height == max(g.winfo_reqheight() for g in rb.groups)
     # 文書の種類・ページ番号の選択欄は「レイアウト」の組にあり、左端がそろう（2026-10-25 に「書式」から分け、
     # 2026-10-27 に組の名前を「スタイル」から改めた）
     window.update_idletasks()
@@ -647,8 +636,6 @@ def test_ribbon_groups_and_reflow(window):
     full = sum(g.widths[False] for g in rb.shown_groups())        # ボタンを小さくしたときの幅
     rb.reflow(full + 10)
     assert len(rb._layout) == 1 and not rb.expanded
-    assert str(window.register_button.cget("compound")) == "top"
-    assert str(window.register_button.cget("text")) == "仮名化"     # Ver510 で［選択範囲を仮名化］（2行）から改めた
     rb.reflow(full - 10)
     assert len(rb._layout) == 2 and len(rb._layout[1]) == 1                  # 入らない最後の組だけを次の段に
     rb.reflow(400)
@@ -691,10 +678,8 @@ def test_ribbon_grows_open_save_heading_when_room(window):
     big_images = {str(b.cget("text")): str(b.cget("image")) for b in grown}
     # 大きいアイコンは、面を色分けした自作のアイコン（<名前>_large.svg。2026-10-30 班長決定）
     from va_document import icons
-    for name in ("folder_open", "save", "text_header_2", "person_lock", "table", "image"):
+    for name in ("folder_open", "save", "text_header_2", "table", "image"):
         assert icons.icon_png(name, 32, large=True), name
-    assert str(window.register_button.cget("image")[0]) == str(
-        window.icons.image("person_lock", size=round(32 * window.icons.scale), large=True))
     assert str(found["閉じる"].cget("style")) == "Ribbon.TButton"
     cells = {t: (int(found[t].grid_info()["column"]), int(found[t].grid_info()["row"]))
              for t in ("開く", "保存", "閉じる", "見出し", "箇条書き", "段落番号", "インデント", "太字", "均等割付",
@@ -1262,10 +1247,11 @@ def test_buttons_have_icons(window):
                  "見出し", "箇条書き", "段落番号", "改ページ", "ヘッダー", "検索", "置換", "蛍光ペン", "パスをコピー",
                  "フォルダーを開く"):
         assert found[text].cget("image"), text
-        # リボンの大きいボタン（［選択範囲を仮名化］と、幅があるときの［開く］［保存］［見出し］）はアイコンの下に字、
-        # ほかはアイコンの右に字
-        large = text == "仮名化" or (window.ribbon.expanded and text in ("開く", "保存", "見出し"))
-        assert str(found[text].cget("compound")) == ("top" if large else "left"), text
+        # リボンの大きいボタン（幅があるときの［開く］［保存］［見出し］）はアイコンの下に字、ほかはアイコンの右に字。
+        # 「AI 連携」のボタンは、欄が狭いときは字だけ（test_ai_buttons_above_editor）
+        large = window.ribbon.expanded and text in ("開く", "保存", "見出し")
+        narrow = text in ("仮名化", "コピー", "貼り付け") and not window._ai_label.winfo_manager()
+        assert str(found[text].cget("compound")) == ("top" if large else "text" if narrow else "left"), text
     # アイコンだけのボタンはない（ページ送り・表示倍率のボタンは、2026-10-30 になくした）
     assert not [b for b in buttons(window) if not str(b.cget("text")) and b.cget("image")]
     # 使うアイコンのファイルと、ライセンスの文書がそろっている
@@ -2804,6 +2790,50 @@ def test_open_folder(window, tmp_path, monkeypatch):
     assert str(button.cget("state")) == "disabled"
 
 
+def test_ai_buttons_above_editor(window):
+    """［仮名化］［コピー］［貼り付け］は、編集の欄の上の段の、表示の切り替えの左に置く（2026-12-30 班長決定。それまではリボンの
+    右上）。欄が狭いときは、「AI 連携」の名前とアイコンを省く。いちばん狭くしても、テキストでもテーブルでも、どのボタンも切れない。"""
+    from va_document.doctypes import TABLE_SHEET
+    window.deiconify()
+    window.geometry("1700x800")
+    window.update()
+    kept = window._pane_widths()["preview"]
+    buttons = [window.register_button, window.copy_vamd_button, window.import_button]
+    try:
+        window._place_panes(preview=400)
+        window.update()
+        box = window.ai_buttons
+        assert box.master is window._name_row and [str(b.cget("text")) for b in buttons] == ["仮名化", "コピー", "貼り付け"]
+        assert all(str(b.cget("image")) and str(b.cget("compound")) == "left" for b in buttons)
+        assert str(window._ai_label.cget("text")) == "AI 連携" and window._ai_label.winfo_ismapped()
+        # 押しても、焦点は入力欄に残す（リボンのボタンと同じ）。段の高さは変えない
+        assert not any(int(b.tk.getboolean(b.cget("takefocus"))) for b in buttons)
+        assert box.winfo_reqheight() <= window.copy_path_button.winfo_reqheight()
+        tips = {t.widget: t.text for t in window._tooltips}
+        assert all(b in tips for b in buttons)
+        for kind in ("text", TABLE_SHEET):
+            if kind == TABLE_SHEET:
+                window.on_add_sheet(TABLE_SHEET)
+            window._vamd_name_text = "テーブル：" + "長い名前" * 60
+            window._place_panes(preview=5000)       # 編集の欄を最小の幅まで狭める
+            window.update()
+            window._fit_vamd_name()
+            window.update()
+            assert not window._ai_label.winfo_manager() and {str(b.cget("compound")) for b in buttons} == {"text"}
+            shown = sorted((c for c in window._name_row.winfo_children() if c.winfo_ismapped()), key=lambda c: c.winfo_x())
+            assert all(c.winfo_width() >= c.winfo_reqwidth() for c in shown), kind
+            assert all(a.winfo_x() + a.winfo_width() <= b.winfo_x() for a, b in zip(shown, shown[1:])), kind
+            assert shown.index(window.copy_path_button) < shown.index(box) < shown.index(window.marks_switch)
+        window._place_panes(preview=400)            # 広げれば、元の形に戻る
+        window.update()
+        window._fit_vamd_name()
+        assert window._ai_label.winfo_manager() and {str(b.cget("compound")) for b in buttons} == {"left"}
+    finally:
+        window._place_panes(preview=kept)           # 欄の幅を、ほかの試験に残さない
+        window.update()
+        window.withdraw()
+
+
 def test_marks_switch_above_editor(window):
     """エディターの表示の切り替え［構文］［書式付き］は、エディターの上の段（［パスをコピー］と同じ段）の右端に置く
     （メモ帳にならう。2026-12-06 班長指示）。押すと記号を出す・隠し、この PC の設定に覚える。説明書きも付く。"""
@@ -3875,7 +3905,7 @@ def test_name_list_height(window):
 
 
 def test_ai_area_toggle(window, monkeypatch):
-    """リボンの「表示」の［AI 連携］のチェックを外すと、「仮名化する語」の一覧・「AI 連携」の組・右クリックの
+    """リボンの「表示」の［AI 連携］のチェックを外すと、「仮名化する語」の一覧・「AI 連携」のボタン・右クリックの
     ［選択範囲を仮名化…］を隠す（2026-11-24 班長決定）。仮名化する語がある文書では、自動で出し、チェックを外せない。
     自動で出したのはその文書の間だけで、新しい文書になったら、利用者が選んでいた形に戻す（設定は書き換えない）。"""
     window.deiconify()
@@ -3891,7 +3921,7 @@ def test_ai_area_toggle(window, monkeypatch):
         window.ai_var.set(False)
         window.on_toggle_ai()
         window.update()
-        assert not window.ai_shown() and not window._ai_box.winfo_ismapped()
+        assert not window.ai_shown() and not window.ai_buttons.winfo_ismapped()
         assert not window._dictionary_frame.winfo_ismapped() and "仮名化…" not in menu_labels()
         assert not window.cfg.ai_visible and not config.load().ai_visible
         assert window.ribbon._min_height == max(g.winfo_reqheight() for g in window.ribbon.groups)
@@ -3901,7 +3931,7 @@ def test_ai_area_toggle(window, monkeypatch):
         window.session.dictionary.register("乙山花子", "人名")
         window._refresh_dictionary()
         window.update()
-        assert window.ai_shown() and window._ai_box.winfo_ismapped() and window._dictionary_frame.winfo_ismapped()
+        assert window.ai_shown() and window.ai_buttons.winfo_ismapped() and window._dictionary_frame.winfo_ismapped()
         assert window.ai_var.get() and str(window.ai_check.cget("state")) == "disabled"
         assert "仮名化…" in menu_labels() and not window.cfg.ai_visible
         # 一覧の位置は、エディターの下（状態の欄の上）のまま
